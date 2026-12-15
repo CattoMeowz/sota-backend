@@ -46,6 +46,7 @@ const {
     users: new Set<string>(),
     userRoles: new Map<string, Set<AppRole>>(),
     museumAdmins: new Map<string, Set<string>>(), // userId -> Set<museumId>
+    museums: new Map<string, { id: string; status: string }>(),
     artifacts: new Map<string, ArtifactRecord>(),
     souvenirProducts: new Map<string, SouvenirRecord>(),
     mediaAssets: new Map<string, MediaRecord>(),
@@ -90,17 +91,31 @@ const {
     return out;
   }
 
-  const makeQuery = (dataFn: () => any[]) => {
+  const makeQuery = (
+    dataFn: () => any[],
+    selection?: Record<string, any>,
+    tableName?: string
+  ) => {
     let whereClause: any = null;
     let limitNum: number | null = null;
+    let offsetNum = 0;
+    let hasOrderBy = false;
 
     const builder: any = {
       where: vi.fn((clause: any) => {
         whereClause = clause;
         return builder;
       }),
+      orderBy: vi.fn(() => {
+        hasOrderBy = true;
+        return builder;
+      }),
       limit: vi.fn((num: number) => {
         limitNum = num;
+        return builder;
+      }),
+      offset: vi.fn((num: number) => {
+        offsetNum = num;
         return builder;
       }),
       for: vi.fn(() => builder),
@@ -119,8 +134,27 @@ const {
             return true;
           });
         }
+        if (selection && typeof selection === 'object' && 'total' in selection) {
+          return Promise.resolve([{ total: results.length }]).then(resolve);
+        }
+        if (hasOrderBy && tableName === 'media_assets') {
+          results = [...results].sort((a, b) => {
+            const sortDiff = (a.sortOrder ?? a.sort_order ?? 0) - (b.sortOrder ?? b.sort_order ?? 0);
+            if (sortDiff !== 0) return sortDiff;
+            const timeA = new Date(a.createdAt ?? a.created_at ?? 0).getTime();
+            const timeB = new Date(b.createdAt ?? b.created_at ?? 0).getTime();
+            if (timeB !== timeA) return timeB - timeA;
+            return String(a.id).localeCompare(String(b.id));
+          });
+        }
+        if (offsetNum > 0) {
+          results = results.slice(offsetNum);
+        }
         if (limitNum !== null) {
           results = results.slice(0, limitNum);
+        }
+        if (selection && typeof selection === 'object' && tableName === 'media_assets') {
+          results = results.map((row) => projectMediaRecord(row as MediaRecord, selection));
         }
         return Promise.resolve(results).then(resolve);
       },
@@ -175,12 +209,15 @@ const {
   }
 
   const createDbOps = () => ({
-    select: vi.fn((_selection?: any) => ({
+    select: vi.fn((selection?: any) => ({
       from: vi.fn((table: any) => {
         const tableName = getTableNameSafe(table);
         return makeQuery(() => {
           if (tableName === 'users') {
             return Array.from(mockState.users).map((id) => ({ id }));
+          }
+          if (tableName === 'museums') {
+            return Array.from(mockState.museums.values());
           }
           if (tableName === 'user_roles') {
             const rows: any[] = [];
@@ -221,36 +258,10 @@ const {
             }));
           }
           if (tableName === 'media_assets') {
-            return Array.from(mockState.mediaAssets.values()).map((m) => ({
-              id: m.id,
-              museum_id: m.museumId,
-              museumId: m.museumId,
-              entity_type: m.entityType,
-              entityType: m.entityType,
-              entity_id: m.entityId,
-              entityId: m.entityId,
-              media_type: m.mediaType,
-              mediaType: m.mediaType,
-              storage_bucket: m.storageBucket,
-              storageBucket: m.storageBucket,
-              storage_path: m.storagePath,
-              storagePath: m.storagePath,
-              mime_type: m.mimeType,
-              mimeType: m.mimeType,
-              sort_order: m.sortOrder,
-              sortOrder: m.sortOrder,
-              is_primary: m.isPrimary,
-              isPrimary: m.isPrimary,
-              created_by: m.createdBy,
-              createdBy: m.createdBy,
-              created_at: m.createdAt,
-              createdAt: m.createdAt,
-              updated_at: m.updatedAt,
-              updatedAt: m.updatedAt,
-            }));
+            return Array.from(mockState.mediaAssets.values());
           }
           return [];
-        });
+        }, selection, tableName);
       }),
     })),
 
@@ -406,10 +417,14 @@ describe('Phase 5.2 — Media Endpoints', () => {
     mockState.users.clear();
     mockState.userRoles.clear();
     mockState.museumAdmins.clear();
+    mockState.museums.clear();
     mockState.artifacts.clear();
     mockState.souvenirProducts.clear();
     mockState.mediaAssets.clear();
     mockState.dbInsertThrows = false;
+
+    mockState.museums.set(museumId, { id: museumId, status: 'draft' });
+    mockState.museums.set(otherMuseumId, { id: otherMuseumId, status: 'published' });
 
     // Set up roles
     mockState.userRoles.set(superAdminId, new Set(['super_admin']));
@@ -443,6 +458,163 @@ describe('Phase 5.2 — Media Endpoints', () => {
         return { data: { user: { id: normalUserId, email: 'user@example.com' } }, error: null };
       }
       return { data: { user: null }, error: new Error('Invalid token') };
+    });
+  });
+
+  describe('GET /api/v1/admin/media', () => {
+    const media1 = '10000000-0000-4000-8000-000000000001';
+    const media2 = '10000000-0000-4000-8000-000000000002';
+    const media3 = '10000000-0000-4000-8000-000000000003';
+    const otherMedia = '10000000-0000-4000-8000-000000000004';
+
+    beforeEach(() => {
+      mockState.mediaAssets.set(media1, {
+        id: media1,
+        museumId,
+        entityType: 'artifact',
+        entityId: artifactId,
+        mediaType: 'image',
+        storageBucket: 'museum-media',
+        storagePath: `${museumId}/artifact/${artifactId}/a.jpg`,
+        mimeType: 'image/jpeg',
+        sortOrder: 2,
+        isPrimary: false,
+        createdBy: museumAdminId,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T00:00:00Z'),
+      });
+      mockState.mediaAssets.set(media2, {
+        id: media2,
+        museumId,
+        entityType: 'artifact',
+        entityId: artifactId,
+        mediaType: 'image',
+        storageBucket: 'museum-media',
+        storagePath: `${museumId}/artifact/${artifactId}/b.jpg`,
+        mimeType: 'image/jpeg',
+        sortOrder: 0,
+        isPrimary: true,
+        createdBy: museumAdminId,
+        createdAt: new Date('2026-01-02T00:00:00Z'),
+        updatedAt: new Date('2026-01-02T00:00:00Z'),
+      });
+      mockState.mediaAssets.set(media3, {
+        id: media3,
+        museumId,
+        entityType: 'souvenir',
+        entityId: souvenirId,
+        mediaType: 'image',
+        storageBucket: 'souvenir-media',
+        storagePath: `${museumId}/souvenir/${souvenirId}/c.png`,
+        mimeType: 'image/png',
+        sortOrder: 0,
+        isPrimary: true,
+        createdBy: museumAdminId,
+        createdAt: new Date('2026-01-03T00:00:00Z'),
+        updatedAt: new Date('2026-01-03T00:00:00Z'),
+      });
+      mockState.mediaAssets.set(otherMedia, {
+        id: otherMedia,
+        museumId: otherMuseumId,
+        entityType: 'artifact',
+        entityId: artifactId,
+        mediaType: 'image',
+        storageBucket: 'museum-media',
+        storagePath: `${otherMuseumId}/artifact/${artifactId}/other.jpg`,
+        mimeType: 'image/jpeg',
+        sortOrder: 0,
+        isPrimary: true,
+        createdBy: superAdminId,
+        createdAt: new Date('2026-01-04T00:00:00Z'),
+        updatedAt: new Date('2026-01-04T00:00:00Z'),
+      });
+    });
+
+    it('returns 401 for anon and 403 for normal_user', async () => {
+      const anonRes = await request(app).get(`/api/v1/admin/media?museum_id=${museumId}`);
+      expect(anonRes.status).toBe(401);
+
+      const userRes = await request(app)
+        .get(`/api/v1/admin/media?museum_id=${museumId}`)
+        .set('Authorization', 'Bearer normal_token');
+      expect(userRes.status).toBe(403);
+    });
+
+    it('returns 400 validation_error when museum_id is missing or invalid', async () => {
+      const missingRes = await request(app)
+        .get('/api/v1/admin/media')
+        .set('Authorization', 'Bearer museum_admin_token');
+      expect(missingRes.status).toBe(400);
+      expect(missingRes.body.error.code).toBe('validation_error');
+
+      const invalidRes = await request(app)
+        .get('/api/v1/admin/media?museum_id=not-a-uuid')
+        .set('Authorization', 'Bearer museum_admin_token');
+      expect(invalidRes.status).toBe(400);
+      expect(invalidRes.body.error.code).toBe('validation_error');
+    });
+
+    it('returns 404 when museum does not exist', async () => {
+      const res = await request(app)
+        .get('/api/v1/admin/media?museum_id=99999999-9999-4999-8999-999999999999')
+        .set('Authorization', 'Bearer super_admin_token');
+
+      expect(res.status).toBe(404);
+    });
+
+    it('returns 403 not_museum_admin for unmanaged museum and after membership is revoked', async () => {
+      const unmanagedRes = await request(app)
+        .get(`/api/v1/admin/media?museum_id=${otherMuseumId}`)
+        .set('Authorization', 'Bearer museum_admin_token');
+      expect(unmanagedRes.status).toBe(403);
+      expect(unmanagedRes.body.error.code).toBe('not_museum_admin');
+
+      mockState.museumAdmins.delete(museumAdminId);
+
+      const revokedRes = await request(app)
+        .get(`/api/v1/admin/media?museum_id=${museumId}`)
+        .set('Authorization', 'Bearer museum_admin_token');
+      expect(revokedRes.status).toBe(403);
+      expect(revokedRes.body.error.code).toBe('not_museum_admin');
+    });
+
+    it('allows super_admin without membership and returns snake_case rows sorted by sort_order asc, created_at desc', async () => {
+      const res = await request(app)
+        .get(`/api/v1/admin/media?museum_id=${museumId}`)
+        .set('Authorization', 'Bearer super_admin_token');
+
+      expect(res.status).toBe(200);
+      expect(res.body.pagination).toEqual({ limit: 24, offset: 0, total: 3 });
+      expect(res.body.data.map((m: any) => m.id)).toEqual([media3, media2, media1]);
+      expect(res.body.data[0]).toMatchObject({
+        id: media3,
+        museum_id: museumId,
+        entity_type: 'souvenir',
+        entity_id: souvenirId,
+        storage_bucket: 'souvenir-media',
+        storage_path: `${museumId}/souvenir/${souvenirId}/c.png`,
+        is_primary: true,
+      });
+      expect(res.body.data[0]).not.toHaveProperty('storagePath');
+      expect(res.body.data[0]).not.toHaveProperty('museumId');
+    });
+
+    it('supports entity_type, entity_id filters and pagination for managed museum admin', async () => {
+      const filteredRes = await request(app)
+        .get(`/api/v1/admin/media?museum_id=${museumId}&entity_type=artifact&entity_id=${artifactId}`)
+        .set('Authorization', 'Bearer museum_admin_token');
+
+      expect(filteredRes.status).toBe(200);
+      expect(filteredRes.body.pagination).toEqual({ limit: 24, offset: 0, total: 2 });
+      expect(filteredRes.body.data.map((m: any) => m.id)).toEqual([media2, media1]);
+
+      const pagedRes = await request(app)
+        .get(`/api/v1/admin/media?museum_id=${museumId}&limit=1&offset=1`)
+        .set('Authorization', 'Bearer museum_admin_token');
+
+      expect(pagedRes.status).toBe(200);
+      expect(pagedRes.body.pagination).toEqual({ limit: 1, offset: 1, total: 3 });
+      expect(pagedRes.body.data.map((m: any) => m.id)).toEqual([media2]);
     });
   });
 
