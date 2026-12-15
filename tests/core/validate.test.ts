@@ -108,5 +108,18 @@ describe('request validation middleware and schemas', () => {
         expect.objectContaining({ location: 'body', path: 'time_slot' }),
       ])
     );
+
+    const historicalValid = await request(app).post('/api/v1/test-orders').send({
+      visit_date: '0000-02-29',
+      time_slot: '09:00-11:00',
+    });
+    expect(historicalValid.status).toBe(200);
+
+    const historicalInvalidLeap = await request(app).post('/api/v1/test-orders').send({
+      visit_date: '0099-02-29',
+      time_slot: '09:00-11:00',
+    });
+    expect(historicalInvalidLeap.status).toBe(400);
+    expect(historicalInvalidLeap.body.error.code).toBe('validation_error');
   });
 });

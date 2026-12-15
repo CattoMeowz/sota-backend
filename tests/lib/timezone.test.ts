@@ -124,4 +124,11 @@ describe('getDateInVN & VN-to-UTC boundary helpers', () => {
       to: '2026-12-16',
     });
   });
+
+  it('handles years 0000-0099 without Date.UTC 1900-year mapping', () => {
+    expect(vnDateStartToUtc('0044-03-15').toISOString()).toBe('0044-03-14T17:00:00.000Z');
+    expect(vnDateEndToUtc('0000-02-29').toISOString()).toBe('0000-02-29T16:59:59.999Z');
+    expect(() => vnDateStartToUtc('0099-02-29')).toThrow(RangeError);
+    expect(shiftVnDate('0001-01-01', -1)).toBe('0000-12-31');
+  });
 });

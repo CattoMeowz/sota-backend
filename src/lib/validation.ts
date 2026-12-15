@@ -75,7 +75,9 @@ export function isValidCalendarDate(value: string): boolean {
   const month = Number(monthStr);
   const day = Number(dayStr);
 
-  const utcDate = new Date(Date.UTC(year, month - 1, day));
+  const utcDate = new Date(0);
+  utcDate.setUTCFullYear(year, month - 1, day);
+  utcDate.setUTCHours(0, 0, 0, 0);
   return (
     utcDate.getUTCFullYear() === year &&
     utcDate.getUTCMonth() === month - 1 &&

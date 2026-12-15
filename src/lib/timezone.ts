@@ -2,6 +2,21 @@ export const VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const VN_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
 const VN_DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+function makeUtcDate(
+  year: number,
+  monthIndex: number,
+  day: number,
+  hours = 0,
+  minutes = 0,
+  seconds = 0,
+  ms = 0
+): Date {
+  const date = new Date(0);
+  date.setUTCFullYear(year, monthIndex, day);
+  date.setUTCHours(hours, minutes, seconds, ms);
+  return date;
+}
+
 function parseVnDateParts(dateStr: string): {
   year: number;
   month: number;
@@ -15,7 +30,7 @@ function parseVnDateParts(dateStr: string): {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  const check = new Date(Date.UTC(year, month - 1, day));
+  const check = makeUtcDate(year, month - 1, day);
   if (
     check.getUTCFullYear() !== year ||
     check.getUTCMonth() !== month - 1 ||
@@ -40,14 +55,17 @@ export function getTodayVN(now = new Date()): string {
 /** Converts the start of a Vietnam calendar day (`00:00:00.000+07:00`) to a UTC Date. */
 export function vnDateStartToUtc(dateStr: string): Date {
   const { year, month, day } = parseVnDateParts(dateStr);
-  return new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0) - VN_UTC_OFFSET_MS);
+  return new Date(
+    makeUtcDate(year, month - 1, day, 0, 0, 0, 0).getTime() - VN_UTC_OFFSET_MS
+  );
 }
 
 /** Converts the end of a Vietnam calendar day (`23:59:59.999+07:00`) to a UTC Date. */
 export function vnDateEndToUtc(dateStr: string): Date {
   const { year, month, day } = parseVnDateParts(dateStr);
   return new Date(
-    Date.UTC(year, month - 1, day, 23, 59, 59, 999) - VN_UTC_OFFSET_MS
+    makeUtcDate(year, month - 1, day, 23, 59, 59, 999).getTime() -
+      VN_UTC_OFFSET_MS
   );
 }
 
@@ -65,7 +83,7 @@ export function getVnDateRangeUtc(
 /** Shifts a YYYY-MM-DD calendar date by `deltaDays` days. */
 export function shiftVnDate(dateStr: string, deltaDays: number): string {
   const { year, month, day } = parseVnDateParts(dateStr);
-  const shifted = new Date(Date.UTC(year, month - 1, day + deltaDays));
+  const shifted = makeUtcDate(year, month - 1, day + deltaDays);
   const y = String(shifted.getUTCFullYear()).padStart(4, '0');
   const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
   const d = String(shifted.getUTCDate()).padStart(2, '0');
