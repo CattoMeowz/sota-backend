@@ -3,6 +3,7 @@ import {
   getDateInVN,
   getDefaultStatsDateRangeVN,
   getTodayVN,
+  getVnDateRangeHalfOpenUtc,
   getVnDateRangeUtc,
   isDateInPastVN,
   isTodayVN,
@@ -95,6 +96,14 @@ describe('getDateInVN & VN-to-UTC boundary helpers', () => {
     const { startUtc, endUtc } = getVnDateRangeUtc('2026-11-16', '2026-12-15');
     expect(startUtc.toISOString()).toBe('2026-11-15T17:00:00.000Z');
     expect(endUtc.toISOString()).toBe('2026-12-15T16:59:59.999Z');
+
+    const halfOpen = getVnDateRangeHalfOpenUtc('2026-11-16', '2026-12-15');
+    expect(halfOpen.startUtc.toISOString()).toBe('2026-11-15T17:00:00.000Z');
+    expect(halfOpen.endExclusiveUtc.toISOString()).toBe('2026-12-15T17:00:00.000Z');
+
+    const yearRolloverHalfOpen = getVnDateRangeHalfOpenUtc('2026-12-31', '2026-12-31');
+    expect(yearRolloverHalfOpen.startUtc.toISOString()).toBe('2026-12-30T17:00:00.000Z');
+    expect(yearRolloverHalfOpen.endExclusiveUtc.toISOString()).toBe('2026-12-31T17:00:00.000Z');
   });
 
   it('rejects malformed or invalid calendar dates', () => {

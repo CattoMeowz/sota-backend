@@ -1,4 +1,4 @@
-import { and, count, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, count, eq, gte, inArray, lt } from 'drizzle-orm';
 import { db } from '../db';
 import {
   museums,
@@ -12,7 +12,7 @@ import { parseMoneyToMinorUnits } from '../lib/money';
 import {
   getDateInVN,
   getDefaultStatsDateRangeVN,
-  getVnDateRangeUtc,
+  getVnDateRangeHalfOpenUtc,
   shiftVnDate,
   VN_TIMEZONE,
 } from '../lib/timezone';
@@ -115,7 +115,7 @@ export async function getAdminMuseumStats(
     );
   }
 
-  const { startUtc, endUtc } = getVnDateRangeUtc(from, to);
+  const { startUtc, endExclusiveUtc } = getVnDateRangeHalfOpenUtc(from, to);
 
   const [paidTicketOrders, paidShopOrders, pendingShopCountRows] =
     await Promise.all([
@@ -131,7 +131,7 @@ export async function getAdminMuseumStats(
             eq(ticketOrders.museumId, museumId),
             eq(ticketOrders.paymentStatus, 'paid'),
             gte(ticketOrders.createdAt, startUtc),
-            lte(ticketOrders.createdAt, endUtc)
+            lt(ticketOrders.createdAt, endExclusiveUtc)
           )
         ),
       db
@@ -146,7 +146,7 @@ export async function getAdminMuseumStats(
             eq(shopOrders.museumId, museumId),
             eq(shopOrders.paymentStatus, 'paid'),
             gte(shopOrders.createdAt, startUtc),
-            lte(shopOrders.createdAt, endUtc)
+            lt(shopOrders.createdAt, endExclusiveUtc)
           )
         ),
       db

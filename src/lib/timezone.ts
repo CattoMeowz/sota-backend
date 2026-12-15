@@ -80,6 +80,21 @@ export function getVnDateRangeUtc(
   };
 }
 
+/**
+ * Converts an inclusive Vietnam calendar range `[from, to]` into a half-open
+ * UTC interval `[startUtc, endExclusiveUtc)` so Postgres microsecond timestamps
+ * at the end of `to` (e.g. `23:59:59.999500+07:00`) are never missed.
+ */
+export function getVnDateRangeHalfOpenUtc(
+  from: string,
+  to: string
+): { startUtc: Date; endExclusiveUtc: Date } {
+  return {
+    startUtc: vnDateStartToUtc(from),
+    endExclusiveUtc: vnDateStartToUtc(shiftVnDate(to, 1)),
+  };
+}
+
 /** Shifts a YYYY-MM-DD calendar date by `deltaDays` days. */
 export function shiftVnDate(dateStr: string, deltaDays: number): string {
   const { year, month, day } = parseVnDateParts(dateStr);
