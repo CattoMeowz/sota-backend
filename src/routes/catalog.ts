@@ -14,6 +14,7 @@ import {
   patchMuseumBodySchema,
   patchProductBodySchema,
   patchTicketTypeBodySchema,
+  productsQuerySchema,
   type CreateArtifactBody,
   type CreateMuseumBody,
   type CreateProductBody,
@@ -24,6 +25,7 @@ import {
   type PatchMuseumBody,
   type PatchProductBody,
   type PatchTicketTypeBody,
+  type ProductsQuery,
 } from '../lib/validation';
 import { requireAuth, requireSuperAdmin } from '../middleware/auth';
 import { getValidated, validate } from '../middleware/validate';
@@ -44,6 +46,7 @@ import {
   listPublicMuseumProducts,
   listPublicMuseumTicketTypes,
   listPublicMuseums,
+  listPublicProducts,
   updateAdminArtifact,
   updateAdminMuseum,
   updateAdminProduct,
@@ -234,6 +237,25 @@ catalogRouter.patch(
       body
     );
     sendSuccess(res, artifact);
+  }
+);
+
+catalogRouter.get(
+  '/products',
+  validate({ query: productsQuerySchema }),
+  async (req, res) => {
+    const { query } = getValidated<unknown, ProductsQuery>(req);
+    const { products, total } = await listPublicProducts({
+      museum_id: query.museum_id,
+      museum_slug: query.museum_slug,
+      limit: query.limit,
+      offset: query.offset,
+    });
+    sendPaginated(res, products, {
+      limit: query.limit,
+      offset: query.offset,
+      total,
+    });
   }
 );
 

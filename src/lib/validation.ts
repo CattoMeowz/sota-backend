@@ -55,6 +55,13 @@ export const adminMediaQuerySchema = paginationQuerySchema.extend({
 
 export type AdminMediaQuery = z.infer<typeof adminMediaQuerySchema>;
 
+export const productsQuerySchema = paginationQuerySchema.extend({
+  museum_id: uuidSchema.optional(),
+  museum_slug: z.string().trim().min(1, 'museum_slug cannot be empty').optional(),
+});
+
+export type ProductsQuery = z.infer<typeof productsQuerySchema>;
+
 const DATE_YYYY_MM_DD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Validates a `YYYY-MM-DD` calendar date without allowing rollovers (e.g. Feb 30). */
