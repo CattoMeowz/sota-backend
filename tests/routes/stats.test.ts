@@ -50,6 +50,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     ticketOrders: [] as OrderBaseRecord[],
     ticketOrderItems: [] as TicketOrderItemRecord[],
     shopOrders: [] as ShopOrderRecord[],
+    capturedDateBounds: [] as { table: string; gte?: unknown; lt?: unknown }[],
   };
 
   interface FilterConditions {
@@ -175,6 +176,11 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     }
 
     if (tableName === 'ticket_orders') {
+      mockState.capturedDateBounds.push({
+        table: 'ticket_orders',
+        gte: filters.gte.created_at ?? filters.gte.createdAt,
+        lt: filters.lt.created_at ?? filters.lt.createdAt,
+      });
       return filterOrders(mockState.ticketOrders, filters).map((o) => ({
         id: o.id,
         totalAmount: o.totalAmount,
@@ -201,6 +207,11 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
       if (fields && typeof fields === 'object' && 'total' in fields) {
         return [{ total: list.length }];
       }
+      mockState.capturedDateBounds.push({
+        table: 'shop_orders',
+        gte: filters.gte.created_at ?? filters.gte.createdAt,
+        lt: filters.lt.created_at ?? filters.lt.createdAt,
+      });
       return list.map((o) => ({
         id: o.id,
         totalAmount: o.totalAmount,
@@ -287,6 +298,7 @@ describe('Admin Museum Stats API', () => {
     mockState.ticketOrders = [];
     mockState.ticketOrderItems = [];
     mockState.shopOrders = [];
+    mockState.capturedDateBounds = [];
 
     const fixtures = [
       { id: normalUserId, name: 'Normal User', email: 'normal@example.com', role: 'normal_user', token: normalToken },
@@ -491,35 +503,81 @@ describe('Admin Museum Stats API', () => {
       expect(lateRes.body.data.daily).toEqual([]);
     });
 
-    it('groups orders by Asia/Ho_Chi_Minh midnight (16:59:59.999Z vs 17:00:00.000Z)', async () => {
+    it('enforces half-open VN boundaries [gte startUtc, lt endExclusiveUtc) across midnight UTC+7', async () => {
       mockState.ticketOrders.push(
         {
-          id: 'to-day1',
+          id: 'to-before-from',
+          museumId: validMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '50000.00',
+          // 2026-02-28 23:59:59.999 +07:00 -> must be excluded by gte(startUtc)
+          createdAt: new Date('2026-02-28T16:59:59.999Z'),
+        },
+        {
+          id: 'to-day1-start',
+          museumId: validMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '40000.00',
+          // 2026-03-01 00:00:00.000 +07:00 -> must be included at gte(startUtc)
+          createdAt: new Date('2026-02-28T17:00:00.000Z'),
+        },
+        {
+          id: 'to-day1-end',
           museumId: validMuseumId,
           paymentStatus: 'paid',
           totalAmount: '120000.00',
+          // 2026-03-01 23:59:59.999 +07:00
           createdAt: new Date('2026-03-01T16:59:59.999Z'),
         },
         {
-          id: 'to-day2',
+          id: 'to-day2-start',
           museumId: validMuseumId,
           paymentStatus: 'paid',
           totalAmount: '80000.00',
+          // 2026-03-02 00:00:00.000 +07:00 -> must be excluded when to=2026-03-01 by lt(endExclusiveUtc)
           createdAt: new Date('2026-03-01T17:00:00.000Z'),
         }
       );
       mockState.ticketOrderItems.push(
-        { id: 'toi-1', ticketOrderId: 'to-day1', quantity: 3 },
-        { id: 'toi-2', ticketOrderId: 'to-day2', quantity: 2 }
+        { id: 'toi-prev', ticketOrderId: 'to-before-from', quantity: 5 },
+        { id: 'toi-start', ticketOrderId: 'to-day1-start', quantity: 1 },
+        { id: 'toi-end', ticketOrderId: 'to-day1-end', quantity: 3 },
+        { id: 'toi-next', ticketOrderId: 'to-day2-start', quantity: 2 }
       );
-      mockState.shopOrders.push({
-        id: 'so-day1',
-        museumId: validMuseumId,
-        status: 'confirmed',
-        paymentStatus: 'paid',
-        totalAmount: '250000.00',
-        createdAt: new Date('2026-03-01T16:59:59.999Z'),
-      });
+      mockState.shopOrders.push(
+        {
+          id: 'so-before-from',
+          museumId: validMuseumId,
+          status: 'cancelled',
+          paymentStatus: 'paid',
+          totalAmount: '90000.00',
+          createdAt: new Date('2026-02-28T16:59:59.999Z'),
+        },
+        {
+          id: 'so-day1-start',
+          museumId: validMuseumId,
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          totalAmount: '50000.00',
+          createdAt: new Date('2026-02-28T17:00:00.000Z'),
+        },
+        {
+          id: 'so-day1-end',
+          museumId: validMuseumId,
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          totalAmount: '250000.00',
+          createdAt: new Date('2026-03-01T16:59:59.999Z'),
+        },
+        {
+          id: 'so-day2-start',
+          museumId: validMuseumId,
+          status: 'cancelled',
+          paymentStatus: 'paid',
+          totalAmount: '110000.00',
+          createdAt: new Date('2026-03-01T17:00:00.000Z'),
+        }
+      );
 
       const singleDayRes = await request(app)
         .get(`/api/v1/admin/museums/${validMuseumId}/stats?from=2026-03-01&to=2026-03-01`)
@@ -527,13 +585,27 @@ describe('Admin Museum Stats API', () => {
 
       expect(singleDayRes.status).toBe(200);
       expect(singleDayRes.body.data.summary).toEqual({
-        tickets_sold: 3,
-        ticket_orders_paid: 1,
-        ticket_revenue: '120000.00',
-        shop_orders_paid: 1,
-        shop_revenue: '250000.00',
-        pending_shop_orders: 1,
+        tickets_sold: 4,
+        ticket_orders_paid: 2,
+        ticket_revenue: '160000.00',
+        shop_orders_paid: 2,
+        shop_revenue: '300000.00',
+        pending_shop_orders: 2,
       });
+
+      // Verify exact [startUtc, endExclusiveUtc) Date bounds passed to Drizzle gte/lt filters
+      expect(mockState.capturedDateBounds).toEqual([
+        {
+          table: 'ticket_orders',
+          gte: new Date('2026-02-28T17:00:00.000Z'),
+          lt: new Date('2026-03-01T17:00:00.000Z'),
+        },
+        {
+          table: 'shop_orders',
+          gte: new Date('2026-02-28T17:00:00.000Z'),
+          lt: new Date('2026-03-01T17:00:00.000Z'),
+        },
+      ]);
 
       const twoDayRes = await request(app)
         .get(`/api/v1/admin/museums/${validMuseumId}/stats?from=2026-03-01&to=2026-03-02`)
@@ -543,19 +615,19 @@ describe('Admin Museum Stats API', () => {
       expect(twoDayRes.body.data.daily).toEqual([
         {
           date: '2026-03-01',
-          tickets_sold: 3,
-          ticket_orders: 1,
-          ticket_revenue: '120000.00',
-          shop_orders: 1,
-          shop_revenue: '250000.00',
+          tickets_sold: 4,
+          ticket_orders: 2,
+          ticket_revenue: '160000.00',
+          shop_orders: 2,
+          shop_revenue: '300000.00',
         },
         {
           date: '2026-03-02',
           tickets_sold: 2,
           ticket_orders: 1,
           ticket_revenue: '80000.00',
-          shop_orders: 0,
-          shop_revenue: '0.00',
+          shop_orders: 1,
+          shop_revenue: '110000.00',
         },
       ]);
     });
