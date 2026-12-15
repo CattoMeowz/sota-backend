@@ -140,4 +140,13 @@ describe('getDateInVN & VN-to-UTC boundary helpers', () => {
     expect(() => vnDateStartToUtc('0099-02-29')).toThrow(RangeError);
     expect(shiftVnDate('0001-01-01', -1)).toBe('0000-12-31');
   });
+
+  it('handles 9999-12-31 in getVnDateRangeHalfOpenUtc and guards shiftVnDate 4-digit year bounds', () => {
+    const maxRange = getVnDateRangeHalfOpenUtc('9999-01-01', '9999-12-31');
+    expect(maxRange.startUtc.toISOString()).toBe('9998-12-31T17:00:00.000Z');
+    expect(maxRange.endExclusiveUtc.toISOString()).toBe('9999-12-31T17:00:00.000Z');
+
+    expect(() => shiftVnDate('9999-12-31', 1)).toThrow(RangeError);
+    expect(() => shiftVnDate('0000-01-01', -1)).toThrow(RangeError);
+  });
 });

@@ -89,9 +89,20 @@ export function getVnDateRangeHalfOpenUtc(
   from: string,
   to: string
 ): { startUtc: Date; endExclusiveUtc: Date } {
+  const toParts = parseVnDateParts(to);
   return {
     startUtc: vnDateStartToUtc(from),
-    endExclusiveUtc: vnDateStartToUtc(shiftVnDate(to, 1)),
+    endExclusiveUtc: new Date(
+      makeUtcDate(
+        toParts.year,
+        toParts.month - 1,
+        toParts.day + 1,
+        0,
+        0,
+        0,
+        0
+      ).getTime() - VN_UTC_OFFSET_MS
+    ),
   };
 }
 
@@ -99,7 +110,13 @@ export function getVnDateRangeHalfOpenUtc(
 export function shiftVnDate(dateStr: string, deltaDays: number): string {
   const { year, month, day } = parseVnDateParts(dateStr);
   const shifted = makeUtcDate(year, month - 1, day + deltaDays);
-  const y = String(shifted.getUTCFullYear()).padStart(4, '0');
+  const shiftedYear = shifted.getUTCFullYear();
+  if (shiftedYear < 0 || shiftedYear > 9999) {
+    throw new RangeError(
+      `Shifted date is outside 4-digit year range (0000-9999): "${dateStr}"`
+    );
+  }
+  const y = String(shiftedYear).padStart(4, '0');
   const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
   const d = String(shifted.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;

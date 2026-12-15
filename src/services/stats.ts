@@ -106,7 +106,12 @@ export async function getAdminMuseumStats(
   const defaultRange = getDefaultStatsDateRangeVN();
   const to = query.to ?? defaultRange.to;
   const from =
-    query.from ?? (query.to ? shiftVnDate(query.to, -29) : defaultRange.from);
+    query.from ??
+    (query.to
+      ? query.to < '0000-01-30'
+        ? '0000-01-01'
+        : shiftVnDate(query.to, -29)
+      : defaultRange.from);
 
   if (from > to) {
     throw new BadRequestError(
