@@ -128,6 +128,52 @@ const {
     return builder;
   };
 
+  function projectMediaRecord(record: MediaRecord, fields?: Record<string, any>) {
+    if (!fields) {
+      return {
+        id: record.id,
+        museumId: record.museumId,
+        entityType: record.entityType,
+        entityId: record.entityId,
+        mediaType: record.mediaType,
+        storageBucket: record.storageBucket,
+        storagePath: record.storagePath,
+        mimeType: record.mimeType,
+        sortOrder: record.sortOrder,
+        isPrimary: record.isPrimary,
+        createdBy: record.createdBy,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      };
+    }
+
+    const byColumnName: Record<string, unknown> = {
+      id: record.id,
+      museum_id: record.museumId,
+      entity_type: record.entityType,
+      entity_id: record.entityId,
+      media_type: record.mediaType,
+      storage_bucket: record.storageBucket,
+      storage_path: record.storagePath,
+      mime_type: record.mimeType,
+      sort_order: record.sortOrder,
+      is_primary: record.isPrimary,
+      created_by: record.createdBy,
+      created_at: record.createdAt,
+      updated_at: record.updatedAt,
+    };
+
+    const projected: Record<string, unknown> = {};
+    for (const [key, column] of Object.entries(fields)) {
+      const colName =
+        typeof column === 'object' && column !== null && typeof column.name === 'string'
+          ? column.name
+          : key;
+      projected[key] = byColumnName[colName];
+    }
+    return projected;
+  }
+
   const createDbOps = () => ({
     select: vi.fn((_selection?: any) => ({
       from: vi.fn((table: any) => {
@@ -222,7 +268,7 @@ const {
               mockState.userRoles.set(vals.userId, roles);
             }
           }),
-          returning: vi.fn(async () => {
+          returning: vi.fn(async (fields?: Record<string, any>) => {
             if (mockState.dbInsertThrows) {
               throw new Error('DB insert failure simulated');
             }
@@ -244,23 +290,7 @@ const {
                 updatedAt: new Date(),
               };
               mockState.mediaAssets.set(id, record);
-              return [
-                {
-                  id: record.id,
-                  museum_id: record.museumId,
-                  entity_type: record.entityType,
-                  entity_id: record.entityId,
-                  media_type: record.mediaType,
-                  storage_bucket: record.storageBucket,
-                  storage_path: record.storagePath,
-                  mime_type: record.mimeType,
-                  sort_order: record.sortOrder,
-                  is_primary: record.isPrimary,
-                  created_by: record.createdBy,
-                  created_at: record.createdAt,
-                  updated_at: record.updatedAt,
-                },
-              ];
+              return [projectMediaRecord(record, fields)];
             }
             return [vals];
           }),
@@ -274,7 +304,7 @@ const {
           const tableName = getTableNameSafe(table);
           const filters = extractEqFilters(clause);
 
-          const applyUpdates = () => {
+          const applyUpdates = (fields?: Record<string, any>) => {
             if (tableName === 'media_assets') {
               const updatedRows: any[] = [];
               for (const [id, m] of mockState.mediaAssets.entries()) {
@@ -289,21 +319,7 @@ const {
                   if (updates.isPrimary !== undefined) m.isPrimary = updates.isPrimary;
                   if (updates.sortOrder !== undefined) m.sortOrder = updates.sortOrder;
                   m.updatedAt = new Date();
-                  updatedRows.push({
-                    id: m.id,
-                    museum_id: m.museumId,
-                    entity_type: m.entityType,
-                    entity_id: m.entityId,
-                    media_type: m.mediaType,
-                    storage_bucket: m.storageBucket,
-                    storage_path: m.storagePath,
-                    mime_type: m.mimeType,
-                    sort_order: m.sortOrder,
-                    is_primary: m.isPrimary,
-                    created_by: m.createdBy,
-                    created_at: m.createdAt,
-                    updated_at: m.updatedAt,
-                  });
+                  updatedRows.push(projectMediaRecord(m, fields));
                 }
               }
               return updatedRows;
@@ -312,7 +328,7 @@ const {
           };
 
           return {
-            returning: vi.fn(async () => applyUpdates()),
+            returning: vi.fn(async (fields?: Record<string, any>) => applyUpdates(fields)),
             then: (resolve: (v: any) => void) => Promise.resolve(applyUpdates()).then(resolve),
           };
         }),
@@ -611,11 +627,16 @@ describe('Phase 5.2 — Media Endpoints', () => {
         museum_id: museumId,
         entity_type: 'artifact',
         entity_id: artifactId,
+        media_type: 'image',
         storage_bucket: 'museum-media',
+        storage_path: `${museumId}/artifact/${artifactId}/randomhex.jpg`,
         mime_type: 'image/jpeg',
         sort_order: 5,
         is_primary: true,
       });
+      expect(res.body.data).not.toHaveProperty('storagePath');
+      expect(res.body.data).not.toHaveProperty('museumId');
+      expect(res.body.data).not.toHaveProperty('isPrimary');
 
       expect(mockUploadMedia).toHaveBeenCalledWith(
         'museum-media',
@@ -810,6 +831,10 @@ describe('Phase 5.2 — Media Endpoints', () => {
       expect(res.status).toBe(200);
       expect(res.body.data.sort_order).toBe(2);
       expect(res.body.data.is_primary).toBe(true);
+      expect(res.body.data.storage_path).toBe('path/photo.jpg');
+      expect(res.body.data).not.toHaveProperty('storagePath');
+      expect(res.body.data).not.toHaveProperty('sortOrder');
+      expect(res.body.data).not.toHaveProperty('isPrimary');
 
       const saved = mockState.mediaAssets.get(mediaId);
       expect(saved?.sortOrder).toBe(2);
