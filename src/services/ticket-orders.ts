@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '../db';
 import {
   museums,
@@ -37,6 +37,8 @@ export interface FormattedTicketOrderItem {
   ticketOrderId: string;
   ticket_type_id: string;
   ticketTypeId: string;
+  ticket_type_name: string | null;
+  ticketTypeName: string | null;
   quantity: number;
   unit_price: string;
   unitPrice: string;
@@ -73,6 +75,7 @@ export interface FormattedTicketOrder {
   updated_at: Date;
   updatedAt: Date;
   items: FormattedTicketOrderItem[];
+  invoice?: FormattedTicketInvoice | null;
 }
 
 export interface FormattedTicketInvoice {
@@ -104,12 +107,15 @@ export interface TicketOrderDetailResult extends FormattedTicketOrder {
 }
 
 function formatOrderItem(item: any): FormattedTicketOrderItem {
+  const ticketTypeName = item.ticketTypeName ?? item.ticket_type_name ?? null;
   return {
     id: item.id,
     ticket_order_id: item.ticketOrderId,
     ticketOrderId: item.ticketOrderId,
     ticket_type_id: item.ticketTypeId,
     ticketTypeId: item.ticketTypeId,
+    ticket_type_name: ticketTypeName,
+    ticketTypeName,
     quantity: item.quantity,
     unit_price: item.unitPrice,
     unitPrice: item.unitPrice,
@@ -143,7 +149,8 @@ function formatInvoice(invoice: any): FormattedTicketInvoice {
 
 function formatOrder(
   order: any,
-  items: FormattedTicketOrderItem[] = []
+  items: FormattedTicketOrderItem[] = [],
+  invoice?: FormattedTicketInvoice | null
 ): FormattedTicketOrder {
   return {
     id: order.id,
@@ -170,7 +177,32 @@ function formatOrder(
     updated_at: order.updatedAt,
     updatedAt: order.updatedAt,
     items,
+    ...(invoice !== undefined ? { invoice } : {}),
   };
+}
+
+/** Batch-loads ticket order items joined with ticket_types for the given order IDs. */
+async function fetchTicketOrderItemsWithNames(orderIds: string[]) {
+  if (orderIds.length === 0) {
+    return [];
+  }
+
+  return await db
+    .select({
+      id: ticketOrderItems.id,
+      ticketOrderId: ticketOrderItems.ticketOrderId,
+      ticketTypeId: ticketOrderItems.ticketTypeId,
+      ticketTypeName: ticketTypes.name,
+      quantity: ticketOrderItems.quantity,
+      unitPrice: ticketOrderItems.unitPrice,
+      lineTotal: ticketOrderItems.lineTotal,
+      createdAt: ticketOrderItems.createdAt,
+      updatedAt: ticketOrderItems.updatedAt,
+    })
+    .from(ticketOrderItems)
+    .leftJoin(ticketTypes, eq(ticketOrderItems.ticketTypeId, ticketTypes.id))
+    .where(inArray(ticketOrderItems.ticketOrderId, orderIds))
+    .orderBy(asc(ticketOrderItems.createdAt), asc(ticketOrderItems.id));
 }
 
 /**
@@ -281,7 +313,13 @@ export async function createTicketOrder(
       })
       .returning();
 
-    const formattedItems = insertedItems.map(formatOrderItem);
+    const typeNameById = new Map(types.map((t) => [t.id, t.name]));
+    const formattedItems = insertedItems.map((item) =>
+      formatOrderItem({
+        ...item,
+        ticketTypeName: typeNameById.get(item.ticketTypeId) ?? null,
+      })
+    );
     const formattedOrder = formatOrder(order, formattedItems);
     const formattedInvoice = formatInvoice(invoice);
 
@@ -314,8 +352,47 @@ export async function listUserTicketOrders(
     .limit(limit)
     .offset(offset);
 
+  if (rows.length === 0) {
+    return {
+      orders: [],
+      total: Number(total),
+    };
+  }
+
+  const orderIds = rows.map((row) => row.id);
+  const [itemRows, invoiceRows] = await Promise.all([
+    fetchTicketOrderItemsWithNames(orderIds),
+    db
+      .select()
+      .from(ticketInvoices)
+      .where(inArray(ticketInvoices.ticketOrderId, orderIds)),
+  ]);
+
+  const itemsByOrderId = new Map<string, FormattedTicketOrderItem[]>();
+  for (const item of itemRows) {
+    const formatted = formatOrderItem(item);
+    const existing = itemsByOrderId.get(formatted.ticket_order_id);
+    if (existing) {
+      existing.push(formatted);
+    } else {
+      itemsByOrderId.set(formatted.ticket_order_id, [formatted]);
+    }
+  }
+
+  const invoicesByOrderId = new Map<string, FormattedTicketInvoice>();
+  for (const inv of invoiceRows) {
+    const formatted = formatInvoice(inv);
+    invoicesByOrderId.set(formatted.ticket_order_id, formatted);
+  }
+
   return {
-    orders: rows.map((row) => formatOrder(row)),
+    orders: rows.map((row) =>
+      formatOrder(
+        row,
+        itemsByOrderId.get(row.id) ?? [],
+        invoicesByOrderId.get(row.id) ?? null
+      )
+    ),
     total: Number(total),
   };
 }
@@ -344,16 +421,14 @@ export async function getTicketOrderById(
     throw new ForbiddenError('Access denied', 'not_owner_or_admin');
   }
 
-  const itemRows = await db
-    .select()
-    .from(ticketOrderItems)
-    .where(eq(ticketOrderItems.ticketOrderId, orderId));
-
-  const [invoiceRow] = await db
-    .select()
-    .from(ticketInvoices)
-    .where(eq(ticketInvoices.ticketOrderId, orderId))
-    .limit(1);
+  const [itemRows, [invoiceRow]] = await Promise.all([
+    fetchTicketOrderItemsWithNames([orderId]),
+    db
+      .select()
+      .from(ticketInvoices)
+      .where(eq(ticketInvoices.ticketOrderId, orderId))
+      .limit(1),
+  ]);
 
   const formattedItems = itemRows.map(formatOrderItem);
   const formattedInvoice = invoiceRow ? formatInvoice(invoiceRow) : null;

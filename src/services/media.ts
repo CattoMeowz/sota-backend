@@ -138,6 +138,22 @@ export function validateMediaFile(
   return { detectedMime, extension };
 }
 
+export const mediaAssetFields = {
+  id: mediaAssets.id,
+  museum_id: mediaAssets.museumId,
+  entity_type: mediaAssets.entityType,
+  entity_id: mediaAssets.entityId,
+  media_type: mediaAssets.mediaType,
+  storage_bucket: mediaAssets.storageBucket,
+  storage_path: mediaAssets.storagePath,
+  mime_type: mediaAssets.mimeType,
+  sort_order: mediaAssets.sortOrder,
+  is_primary: mediaAssets.isPrimary,
+  created_by: mediaAssets.createdBy,
+  created_at: mediaAssets.createdAt,
+  updated_at: mediaAssets.updatedAt,
+};
+
 export interface CreateAdminMediaInput {
   userId: string;
   museumId: string;
@@ -253,7 +269,7 @@ export async function createAdminMedia(input: CreateAdminMediaInput) {
           isPrimary: input.isPrimary ?? false,
           createdBy: input.userId,
         })
-        .returning();
+        .returning(mediaAssetFields);
 
       return inserted;
     });
@@ -332,7 +348,7 @@ export async function updateAdminMedia(
       .update(mediaAssets)
       .set(patchValues)
       .where(eq(mediaAssets.id, mediaId))
-      .returning();
+      .returning(mediaAssetFields);
 
     return result;
   });

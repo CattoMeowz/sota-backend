@@ -231,17 +231,29 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     if (tableName === 'ticket_order_items') {
       let list = [...mockState.ticketOrderItems];
       const orderIdFilter = filters.eq.ticketOrderId ?? filters.eq.ticket_order_id;
+      const orderIdsIn = filters.in.ticketOrderId ?? filters.in.ticket_order_id;
       if (orderIdFilter) {
         list = list.filter((i) => (i.ticketOrderId ?? i.ticket_order_id) === orderIdFilter);
       }
-      return list;
+      if (Array.isArray(orderIdsIn)) {
+        list = list.filter((i) => orderIdsIn.includes(i.ticketOrderId ?? i.ticket_order_id));
+      }
+      return list.map((i) => ({
+        ...i,
+        ticketTypeName:
+          mockState.ticketTypes.get(i.ticketTypeId ?? i.ticket_type_id)?.name ?? null,
+      }));
     }
 
     if (tableName === 'ticket_invoices') {
       let list = Array.from(mockState.ticketInvoices.values());
       const orderIdFilter = filters.eq.ticketOrderId ?? filters.eq.ticket_order_id;
+      const orderIdsIn = filters.in.ticketOrderId ?? filters.in.ticket_order_id;
       if (orderIdFilter) {
         list = list.filter((i) => (i.ticketOrderId ?? i.ticket_order_id) === orderIdFilter);
+      }
+      if (Array.isArray(orderIdsIn)) {
+        list = list.filter((i) => orderIdsIn.includes(i.ticketOrderId ?? i.ticket_order_id));
       }
       return list;
     }
@@ -337,6 +349,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
 
     const chain: any = {
       for: vi.fn(() => chain),
+      leftJoin: vi.fn(() => chain),
       where: vi.fn((newCond: any) => createQueryChain(table, newCond, fields)),
       orderBy: vi.fn(() => chain),
       limit: vi.fn((n: number) => {
@@ -751,6 +764,9 @@ describe('Ticket Orders API', () => {
       expect(returnedItems).toHaveLength(2);
       expect(returnedItems[0].quantity).toBe(2);
       expect(returnedItems[0].unit_price ?? returnedItems[0].unitPrice).toBe('100000.00');
+      expect(returnedItems[0].ticket_type_name).toBe('Adult Standard');
+      expect(returnedItems[1].ticket_type_name).toBe('Student Discount');
+      expect(order.items[0].ticket_type_name).toBe('Adult Standard');
     });
   });
 
@@ -788,6 +804,49 @@ describe('Ticket Orders API', () => {
         createdAt: now,
       });
 
+      mockState.ticketOrderItems.push(
+        {
+          id: 'item-order-1',
+          ticketOrderId: 'order-1',
+          ticketTypeId: validTypeId1,
+          quantity: 1,
+          unitPrice: '100000.00',
+          lineTotal: '100000.00',
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 'item-order-2',
+          ticketOrderId: 'order-2',
+          ticketTypeId: validTypeId2,
+          quantity: 1,
+          unitPrice: '50000.00',
+          lineTotal: '50000.00',
+          createdAt: now,
+          updatedAt: now,
+        }
+      );
+      mockState.ticketInvoices.set('inv-order-1', {
+        id: 'inv-order-1',
+        ticketOrderId: 'order-1',
+        invoiceNumber: 'TKT-101',
+        issuedAt: now,
+        billingName: 'Nguyen Van A',
+        billingEmail: 'user@example.com',
+        totalAmount: '100000.00',
+        currency: 'VND',
+      });
+      mockState.ticketInvoices.set('inv-order-2', {
+        id: 'inv-order-2',
+        ticketOrderId: 'order-2',
+        invoiceNumber: 'TKT-102',
+        issuedAt: now,
+        billingName: 'Tran Van B',
+        billingEmail: 'other@example.com',
+        totalAmount: '50000.00',
+        currency: 'VND',
+      });
+
       const res = await request(app)
         .get('/api/v1/ticket-orders')
         .set('Authorization', `Bearer ${validToken}`);
@@ -795,7 +854,20 @@ describe('Ticket Orders API', () => {
       expect(res.status).toBe(200);
       expect(res.body.data).toHaveLength(1);
       expect(res.body.data[0].id).toBe('order-1');
+      expect(res.body.data[0].items).toHaveLength(1);
+      expect(res.body.data[0].items[0].ticket_type_name).toBe('Adult Standard');
+      expect(res.body.data[0].invoice?.invoice_number).toBe('TKT-101');
       expect(res.body.pagination.total).toBe(1);
+    });
+
+    it('returns empty list without querying items/invoices when user has no orders', async () => {
+      const res = await request(app)
+        .get('/api/v1/ticket-orders')
+        .set('Authorization', `Bearer ${validToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual([]);
+      expect(res.body.pagination.total).toBe(0);
     });
   });
 
@@ -853,6 +925,7 @@ describe('Ticket Orders API', () => {
       expect(res.status).toBe(200);
       expect(res.body.data.id).toBe(orderId);
       expect(res.body.data.items).toHaveLength(1);
+      expect(res.body.data.items[0].ticket_type_name).toBe('Adult Standard');
       expect(res.body.data.invoice?.invoice_number ?? res.body.data.invoice?.invoiceNumber).toBe('TKT-100');
     });
 
