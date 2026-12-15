@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTableName } from 'drizzle-orm';
 import { createApp } from '../../src/app';
 
@@ -321,6 +321,10 @@ describe('Admin Museum Stats API', () => {
     });
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   describe('Auth & RBAC', () => {
     it('returns 401 when Authorization header is missing', async () => {
       const res = await request(app).get(`/api/v1/admin/museums/${validMuseumId}/stats`);
@@ -413,6 +417,254 @@ describe('Admin Museum Stats API', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('validation_error');
+    });
+  });
+
+  describe('Date Windows, Timezone Boundaries & Aggregation', () => {
+    it('uses default 30-day VN window when from and to are omitted', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // 2026-03-15T18:00:00Z = 2026-03-16T01:00:00+07:00 -> VN today = 2026-03-16
+      vi.setSystemTime(new Date('2026-03-15T18:00:00.000Z'));
+
+      const res = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({
+        museum_id: validMuseumId,
+        from: '2026-02-15',
+        to: '2026-03-16',
+        timezone: 'Asia/Ho_Chi_Minh',
+        currency: 'VND',
+        summary: {
+          tickets_sold: 0,
+          ticket_orders_paid: 0,
+          ticket_revenue: '0.00',
+          shop_orders_paid: 0,
+          shop_revenue: '0.00',
+          pending_shop_orders: 0,
+        },
+        daily: [],
+      });
+    });
+
+    it('defaults from to 29 days before to when only to is provided, and defaults to to VN today when only from is provided', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-06-10T10:00:00.000Z'));
+
+      const toOnlyRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats?to=2026-05-30`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(toOnlyRes.status).toBe(200);
+      expect(toOnlyRes.body.data.from).toBe('2026-05-01');
+      expect(toOnlyRes.body.data.to).toBe('2026-05-30');
+      expect(toOnlyRes.body.data.daily).toEqual([]);
+
+      const fromOnlyRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats?from=2026-06-01`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(fromOnlyRes.status).toBe(200);
+      expect(fromOnlyRes.body.data.from).toBe('2026-06-01');
+      expect(fromOnlyRes.body.data.to).toBe('2026-06-10');
+    });
+
+    it('handles boundary years 0000 and 9999-12-31 without 500 RangeError', async () => {
+      const earlyRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats?to=0000-01-10`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(earlyRes.status).toBe(200);
+      expect(earlyRes.body.data.from).toBe('0000-01-01');
+      expect(earlyRes.body.data.to).toBe('0000-01-10');
+      expect(earlyRes.body.data.daily).toEqual([]);
+
+      const lateRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats?from=9999-12-30&to=9999-12-31`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(lateRes.status).toBe(200);
+      expect(lateRes.body.data.from).toBe('9999-12-30');
+      expect(lateRes.body.data.to).toBe('9999-12-31');
+      expect(lateRes.body.data.daily).toEqual([]);
+    });
+
+    it('groups orders by Asia/Ho_Chi_Minh midnight (16:59:59.999Z vs 17:00:00.000Z)', async () => {
+      mockState.ticketOrders.push(
+        {
+          id: 'to-day1',
+          museumId: validMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '120000.00',
+          createdAt: new Date('2026-03-01T16:59:59.999Z'),
+        },
+        {
+          id: 'to-day2',
+          museumId: validMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '80000.00',
+          createdAt: new Date('2026-03-01T17:00:00.000Z'),
+        }
+      );
+      mockState.ticketOrderItems.push(
+        { id: 'toi-1', ticketOrderId: 'to-day1', quantity: 3 },
+        { id: 'toi-2', ticketOrderId: 'to-day2', quantity: 2 }
+      );
+      mockState.shopOrders.push({
+        id: 'so-day1',
+        museumId: validMuseumId,
+        status: 'confirmed',
+        paymentStatus: 'paid',
+        totalAmount: '250000.00',
+        createdAt: new Date('2026-03-01T16:59:59.999Z'),
+      });
+
+      const singleDayRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats?from=2026-03-01&to=2026-03-01`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(singleDayRes.status).toBe(200);
+      expect(singleDayRes.body.data.summary).toEqual({
+        tickets_sold: 3,
+        ticket_orders_paid: 1,
+        ticket_revenue: '120000.00',
+        shop_orders_paid: 1,
+        shop_revenue: '250000.00',
+        pending_shop_orders: 1,
+      });
+
+      const twoDayRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats?from=2026-03-01&to=2026-03-02`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(twoDayRes.status).toBe(200);
+      expect(twoDayRes.body.data.daily).toEqual([
+        {
+          date: '2026-03-01',
+          tickets_sold: 3,
+          ticket_orders: 1,
+          ticket_revenue: '120000.00',
+          shop_orders: 1,
+          shop_revenue: '250000.00',
+        },
+        {
+          date: '2026-03-02',
+          tickets_sold: 2,
+          ticket_orders: 1,
+          ticket_revenue: '80000.00',
+          shop_orders: 0,
+          shop_revenue: '0.00',
+        },
+      ]);
+    });
+
+    it('filters payment_status=paid, isolates museums, sums large VND amounts, and counts pending_shop_orders', async () => {
+      mockState.ticketOrders.push(
+        {
+          id: 'to-paid-1',
+          museumId: validMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '9000000000.50',
+          createdAt: new Date('2026-04-05T05:00:00.000Z'),
+        },
+        {
+          id: 'to-paid-2',
+          museumId: validMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '150000.25',
+          createdAt: new Date('2026-04-05T06:00:00.000Z'),
+        },
+        {
+          id: 'to-unpaid',
+          museumId: validMuseumId,
+          paymentStatus: 'unpaid',
+          totalAmount: '999999.00',
+          createdAt: new Date('2026-04-05T07:00:00.000Z'),
+        },
+        {
+          id: 'to-refunded',
+          museumId: validMuseumId,
+          paymentStatus: 'refunded',
+          totalAmount: '500000.00',
+          createdAt: new Date('2026-04-05T08:00:00.000Z'),
+        },
+        {
+          id: 'to-other-museum',
+          museumId: otherMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '777777.00',
+          createdAt: new Date('2026-04-05T08:00:00.000Z'),
+        }
+      );
+
+      mockState.ticketOrderItems.push(
+        { id: 'item-1', ticketOrderId: 'to-paid-1', quantity: 2 },
+        { id: 'item-2', ticketOrderId: 'to-paid-1', quantity: 4 },
+        { id: 'item-3', ticketOrderId: 'to-paid-2', quantity: 1 },
+        { id: 'item-4', ticketOrderId: 'to-unpaid', quantity: 10 },
+        { id: 'item-5', ticketOrderId: 'to-other-museum', quantity: 20 }
+      );
+
+      mockState.shopOrders.push(
+        {
+          id: 'so-paid-confirmed',
+          museumId: validMuseumId,
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          totalAmount: '450000.00',
+          createdAt: new Date('2026-04-05T10:00:00.000Z'),
+        },
+        {
+          id: 'so-paid-cancelled',
+          museumId: validMuseumId,
+          status: 'cancelled',
+          paymentStatus: 'paid',
+          totalAmount: '100000.00',
+          createdAt: new Date('2026-04-05T11:00:00.000Z'),
+        },
+        {
+          id: 'so-unpaid-confirmed-outside-range',
+          museumId: validMuseumId,
+          status: 'confirmed',
+          paymentStatus: 'unpaid',
+          totalAmount: '200000.00',
+          createdAt: new Date('2026-03-01T10:00:00.000Z'),
+        },
+        {
+          id: 'so-other-museum',
+          museumId: otherMuseumId,
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          totalAmount: '888888.00',
+          createdAt: new Date('2026-04-05T10:00:00.000Z'),
+        }
+      );
+
+      const res = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats?from=2026-04-05&to=2026-04-06`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.summary).toEqual({
+        tickets_sold: 7,
+        ticket_orders_paid: 2,
+        ticket_revenue: '9000150000.75',
+        shop_orders_paid: 2,
+        shop_revenue: '550000.00',
+        pending_shop_orders: 2,
+      });
+      expect(res.body.data.daily).toEqual([
+        {
+          date: '2026-04-05',
+          tickets_sold: 7,
+          ticket_orders: 2,
+          ticket_revenue: '9000150000.75',
+          shop_orders: 2,
+          shop_revenue: '550000.00',
+        },
+      ]);
     });
   });
 });
