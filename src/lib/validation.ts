@@ -87,6 +87,13 @@ export const dateStringSchema = z
   .string()
   .refine(isValidCalendarDate, 'Invalid date; expected YYYY-MM-DD');
 
+export const adminStatsQuerySchema = z.object({
+  from: dateStringSchema.optional(),
+  to: dateStringSchema.optional(),
+});
+
+export type AdminStatsQuery = z.infer<typeof adminStatsQuerySchema>;
+
 export const timeSlotSchema = z.enum(TICKET_TIME_SLOTS);
 
 export const positiveIntSchema = z

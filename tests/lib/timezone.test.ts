@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getDateInVN,
+  getDefaultStatsDateRangeVN,
   getTodayVN,
+  getVnDateRangeUtc,
   isDateInPastVN,
   isTodayVN,
   isVisitDateNotFutureVN,
+  shiftVnDate,
+  vnDateEndToUtc,
+  vnDateStartToUtc,
 } from '../../src/lib/timezone';
 
 describe('getTodayVN', () => {
@@ -73,5 +79,49 @@ describe('isTodayVN', () => {
   it('returns false for yesterday and tomorrow', () => {
     expect(isTodayVN('2026-11-19', fixedNow)).toBe(false);
     expect(isTodayVN('2026-11-21', fixedNow)).toBe(false);
+  });
+});
+
+describe('getDateInVN & VN-to-UTC boundary helpers', () => {
+  it('maps 16:59:59.999Z and 17:00:00.000Z to consecutive VN calendar days', () => {
+    expect(getDateInVN(new Date('2026-12-01T16:59:59.999Z'))).toBe('2026-12-01');
+    expect(getDateInVN(new Date('2026-12-01T17:00:00.000Z'))).toBe('2026-12-02');
+  });
+
+  it('converts VN day start and end boundaries to exact UTC instants', () => {
+    expect(vnDateStartToUtc('2026-12-01').toISOString()).toBe('2026-11-30T17:00:00.000Z');
+    expect(vnDateEndToUtc('2026-12-01').toISOString()).toBe('2026-12-01T16:59:59.999Z');
+
+    const { startUtc, endUtc } = getVnDateRangeUtc('2026-11-16', '2026-12-15');
+    expect(startUtc.toISOString()).toBe('2026-11-15T17:00:00.000Z');
+    expect(endUtc.toISOString()).toBe('2026-12-15T16:59:59.999Z');
+  });
+
+  it('rejects malformed or invalid calendar dates', () => {
+    expect(() => vnDateStartToUtc('2026-02-30')).toThrow(RangeError);
+    expect(() => vnDateEndToUtc('not-a-date')).toThrow(RangeError);
+  });
+
+  it('shifts calendar dates across month, year, and leap-year boundaries', () => {
+    expect(shiftVnDate('2026-12-15', -29)).toBe('2026-11-16');
+    expect(shiftVnDate('2026-01-02', -5)).toBe('2025-12-28');
+    expect(shiftVnDate('2024-03-01', -1)).toBe('2024-02-29');
+    expect(shiftVnDate('2026-03-01', -1)).toBe('2026-02-28');
+  });
+
+  it('computes the default 30-day stats window using Vietnam midnight', () => {
+    expect(
+      getDefaultStatsDateRangeVN(new Date('2026-12-15T16:59:59.999Z'))
+    ).toEqual({
+      from: '2026-11-16',
+      to: '2026-12-15',
+    });
+
+    expect(
+      getDefaultStatsDateRangeVN(new Date('2026-12-15T17:00:00.000Z'))
+    ).toEqual({
+      from: '2026-11-17',
+      to: '2026-12-16',
+    });
   });
 });
