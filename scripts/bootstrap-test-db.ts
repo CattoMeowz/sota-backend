@@ -72,11 +72,14 @@ export function resolveTestDatabaseUrl(
 /**
  * Ensures the minimal `auth.users` stub table exists on a clean Postgres
  * instance before running Drizzle migrations (`public.users.id -> auth.users.id`).
+ * Always resolves and validates `TEST_DATABASE_URL` internally via
+ * `resolveTestDatabaseUrl()` so callers cannot bypass URL safety checks.
  */
 export async function bootstrapTestDb(
-  databaseUrl: string = resolveTestDatabaseUrl()
+  envVars: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
-  const sql = postgres(sanitizeDatabaseUrl(databaseUrl), {
+  const databaseUrl = resolveTestDatabaseUrl(envVars);
+  const sql = postgres(databaseUrl, {
     max: 1,
     onnotice: () => {},
   });
@@ -95,8 +98,7 @@ export async function bootstrapTestDb(
 
 export async function main(): Promise<void> {
   try {
-    const url = resolveTestDatabaseUrl();
-    await bootstrapTestDb(url);
+    await bootstrapTestDb();
     console.log(
       '[bootstrap-test-db] Ensured auth.users schema and table on TEST_DATABASE_URL.'
     );

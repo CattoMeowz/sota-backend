@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bootstrapTestDb,
   resolveTestDatabaseUrl,
   sanitizeDatabaseUrl,
 } from '../../scripts/bootstrap-test-db';
@@ -85,5 +86,26 @@ describe('bootstrap-test-db URL resolution', () => {
     expect(resolvedPostgresql).toBe(
       'postgresql://postgres:postgres@localhost:5433/sota_test'
     );
+  });
+
+  it('enforces resolveTestDatabaseUrl inside bootstrapTestDb before connecting', async () => {
+    await expect(
+      bootstrapTestDb({
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+      })
+    ).rejects.toThrow(/TEST_DATABASE_URL is required/);
+
+    await expect(
+      bootstrapTestDb({
+        TEST_DATABASE_URL: 'http://localhost:5432/testdb',
+      })
+    ).rejects.toThrow(/not a valid Postgres connection URL/);
+
+    await expect(
+      bootstrapTestDb({
+        TEST_DATABASE_URL: 'postgres://test_role:p1@localhost:5432/app',
+        DATABASE_URL: 'postgres://prod_role:p2@localhost:5432/app',
+      })
+    ).rejects.toThrow(/same database as DATABASE_URL/);
   });
 });
