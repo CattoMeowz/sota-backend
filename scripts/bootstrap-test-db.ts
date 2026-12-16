@@ -13,7 +13,8 @@ export function sanitizeDatabaseUrl(rawUrl: string): string {
 
 function databaseIdentity(rawUrl: string): string {
   const u = new URL(sanitizeDatabaseUrl(rawUrl));
-  return `${decodeURIComponent(u.username)}@${u.hostname.toLowerCase()}:${u.port || '5432'}${u.pathname}`;
+  const path = u.pathname.replace(/\/+$/, '') || '/';
+  return `${u.hostname.toLowerCase()}:${u.port || '5432'}${path}`;
 }
 
 /**
