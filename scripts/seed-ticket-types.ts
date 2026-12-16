@@ -17,7 +17,7 @@ export const DEFAULT_TICKET_TYPES: readonly TicketTypeTemplate[] = [
   {
     name: 'Vé tham quan thường trực (Miễn phí)',
     description:
-      'Miễn phí vé vào cổng theo chính sách mở cửa của Smithsonian Institution (0 USD).',
+      'Miễn phí vé vào cổng theo chính sách mở cửa của Smithsonian Institution.',
     price: '0.00',
     currency: 'VND',
     isAvailable: true,
@@ -30,9 +30,9 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
 > = {
   'national-museum-of-natural-history': [
     {
-      name: 'Vé tham quan thường trực (Miễn phí)',
+      name: 'Vé tham quan (Miễn phí)',
       description:
-        'Miễn phí vé vào cổng tham quan các sảnh trưng bày tại National Museum of Natural History (0 USD; không yêu cầu đặt trước khung giờ).',
+        'Miễn phí vé vào cổng tham quan các sảnh trưng bày tại National Museum of Natural History.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -40,7 +40,7 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
     {
       name: 'Vé triển lãm chuyên đề & Tour hướng dẫn (Miễn phí)',
       description:
-        'Vé tham quan các chuyên đề theo mùa và tour hướng dẫn công cộng miễn phí tại bảo tàng (0 USD).',
+        'Vé tham quan các chuyên đề theo mùa và tour hướng dẫn công cộng miễn phí tại bảo tàng.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -51,7 +51,7 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
     {
       name: 'Vé vào cổng theo khung giờ — Timed-Entry Pass (Miễn phí)',
       description:
-        'Vé vào cổng miễn phí theo khung giờ tại National Mall (0 USD; bắt buộc đặt trước cho mọi độ tuổi theo quy định của National Air and Space Museum).',
+        'Vé vào cổng miễn phí theo khung giờ tại National Mall.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -59,7 +59,7 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
     {
       name: 'Vé tham quan khu trưng bày Hàng không & Vũ trụ (Miễn phí)',
       description:
-        'Tham quan các phòng trưng bày hiện vật hàng không, tàu vũ trụ và tour hướng dẫn công cộng miễn phí (0 USD).',
+        'Tham quan các phòng trưng bày hiện vật hàng không, tàu vũ trụ và tour hướng dẫn công cộng miễn phí.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -68,9 +68,9 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
 
   'national-museum-of-american-history': [
     {
-      name: 'Vé tham quan thường trực (Miễn phí)',
+      name: 'Vé tham quan (Miễn phí)',
       description:
-        'Miễn phí vé vào cổng tham quan toàn bộ khu trưng bày lịch sử tại National Museum of American History (0 USD; không yêu cầu đặt trước khung giờ).',
+        'Miễn phí vé vào cổng tham quan toàn bộ khu trưng bày lịch sử tại National Museum of American History.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -78,7 +78,7 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
     {
       name: 'Vé triển lãm chuyên đề & Tour hướng dẫn công cộng (Miễn phí)',
       description:
-        'Tham quan các triển lãm chuyên đề và tour hướng dẫn do tình nguyện viên bảo tàng phụ trách (0 USD theo chính sách Smithsonian).',
+        'Tham quan các triển lãm chuyên đề và tour hướng dẫn do tình nguyện viên bảo tàng phụ trách.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -87,9 +87,9 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
 
   'national-portrait-gallery': [
     {
-      name: 'Vé tham quan thường trực (Miễn phí)',
+      name: 'Vé tham quan (Miễn phí)',
       description:
-        'Miễn phí vé vào cổng tại Donald W. Reynolds Center for American Art and Portraiture (0 USD; không yêu cầu đặt trước khung giờ).',
+        'Miễn phí vé vào cổng tại Donald W. Reynolds Center for American Art and Portraiture.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -97,7 +97,7 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
     {
       name: 'Vé tham quan bộ sưu tập America’s Presidents & Tour hướng dẫn (Miễn phí)',
       description:
-        'Tham quan khu trưng bày chân dung các tổng thống Mỹ, triển lãm chuyên đề và tour hướng dẫn công cộng (0 USD).',
+        'Tham quan khu trưng bày chân dung các tổng thống Mỹ, triển lãm chuyên đề và tour hướng dẫn công cộng .',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -106,9 +106,9 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
 
   'hirshhorn-museum-and-sculpture-garden': [
     {
-      name: 'Vé tham quan thường trực & Vườn điêu khắc (Miễn phí)',
+      name: 'Vé tham quan  & Vườn điêu khắc (Miễn phí)',
       description:
-        'Miễn phí vé vào cổng bảo tàng nghệ thuật đương đại Hirshhorn và Sculpture Garden (0 USD; đi vào tự do).',
+        'Miễn phí vé vào cổng bảo tàng nghệ thuật đương đại Hirshhorn và Sculpture Garden.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -125,9 +125,9 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
 
   'national-museum-of-asian-art': [
     {
-      name: 'Vé tham quan thường trực — Freer & Sackler Galleries (Miễn phí)',
+        name: 'Vé tham quan  — Freer & Sackler Galleries (Miễn phí)',
       description:
-        'Miễn phí vé vào cổng hệ thống phòng trưng bày Freer Gallery of Art và Arthur M. Sackler Gallery (0 USD; không yêu cầu đặt trước khung giờ).',
+        'Miễn phí vé vào cổng hệ thống phòng trưng bày Freer Gallery of Art và Arthur M. Sackler Gallery.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
@@ -135,7 +135,7 @@ export const TICKET_TYPES_BY_MUSEUM_SLUG: Record<
     {
       name: 'Vé tham quan Peacock Room, triển lãm & Tour hướng dẫn (Miễn phí)',
       description:
-        'Tham quan phòng Peacock Room, các chuyên đề nghệ thuật châu Á và tour hướng dẫn công cộng miễn phí (0 USD).',
+        'Tham quan phòng Peacock Room, các chuyên đề nghệ thuật châu Á và tour hướng dẫn công cộng miễn phí.',
       price: '0.00',
       currency: 'VND',
       isAvailable: true,
