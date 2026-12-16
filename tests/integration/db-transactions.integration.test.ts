@@ -433,11 +433,16 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
         .send({ museum_id: museum.id });
       expect(cart2Res.status).toBe(201);
       const cart2Id = cart2Res.body.data.id;
-      const addCart2 = await request(ctx.app)
+      const addCart2Plenty = await request(ctx.app)
+        .post(`/api/v1/carts/${cart2Id}/items`)
+        .set('Authorization', `Bearer ${buyer2.token}`)
+        .send({ product_id: plentyProd.id, quantity: 1 });
+      expect(addCart2Plenty.status).toBe(201);
+      const addCart2Scarce = await request(ctx.app)
         .post(`/api/v1/carts/${cart2Id}/items`)
         .set('Authorization', `Bearer ${buyer2.token}`)
         .send({ product_id: scarceProd.id, quantity: 1 });
-      expect(addCart2.status).toBe(201);
+      expect(addCart2Scarce.status).toBe(201);
 
       const [res1, res2] = await Promise.all([
         request(ctx.app)
@@ -467,8 +472,95 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
         .select()
         .from(ctx.schema.souvenirProducts)
         .where(eq(ctx.schema.souvenirProducts.id, scarceProd.id));
+      const [plentyFinal] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, plentyProd.id));
       expect(scarceFinal.stockQuantity).toBe(0);
+      expect(plentyFinal.stockQuantity).toBe(res1.status === 201 ? 3 : 4);
       expect(await ctx.db.select().from(ctx.schema.shopOrders)).toHaveLength(1);
+    });
+
+    it('rolls back decremented stock, order, and items when invoice insert fails mid-transaction', async () => {
+      const buyer = await seedAuthUser({ email: 'shop-rollback@test.local' });
+      const museum = await seedMuseum({ status: 'published' });
+      const prodA = await seedProduct(museum.id, { price: '100000.00', stockQuantity: 5 });
+      const prodB = await seedProduct(museum.id, { price: '50000.00', stockQuantity: 4 });
+
+      const cart1Res = await request(ctx.app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ museum_id: museum.id });
+      expect(cart1Res.status).toBe(201);
+      const cart1Id = cart1Res.body.data.id;
+
+      const add1 = await request(ctx.app)
+        .post(`/api/v1/carts/${cart1Id}/items`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ product_id: prodA.id, quantity: 1 });
+      expect(add1.status).toBe(201);
+
+      const firstCheckout = await request(ctx.app)
+        .post(`/api/v1/carts/${cart1Id}/checkout`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          shipping_name: 'Buyer One',
+          shipping_phone: '0900000001',
+          shipping_address: '100 Main St',
+        });
+      expect(firstCheckout.status).toBe(201);
+      expect(firstCheckout.body.data.invoice.invoice_number).toBe('SHP-1');
+
+      const cart2Res = await request(ctx.app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ museum_id: museum.id });
+      expect(cart2Res.status).toBe(201);
+      const cart2Id = cart2Res.body.data.id;
+
+      const add2A = await request(ctx.app)
+        .post(`/api/v1/carts/${cart2Id}/items`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ product_id: prodA.id, quantity: 2 });
+      expect(add2A.status).toBe(201);
+      const add2B = await request(ctx.app)
+        .post(`/api/v1/carts/${cart2Id}/items`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ product_id: prodB.id, quantity: 3 });
+      expect(add2B.status).toBe(201);
+
+      // Rewind invoice_seq so checkout decrements stock & inserts order, then fails on SHP-1 unique constraint
+      await ctx.db.execute(sql`ALTER SEQUENCE public.invoice_seq RESTART WITH 1`);
+
+      const failedCheckout = await request(ctx.app)
+        .post(`/api/v1/carts/${cart2Id}/checkout`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          shipping_name: 'Buyer One',
+          shipping_phone: '0900000001',
+          shipping_address: '100 Main St',
+        });
+      expect(failedCheckout.status).toBe(409);
+      expect(failedCheckout.body.error.code).toBe('conflict');
+
+      const [prodAAfter] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, prodA.id));
+      const [prodBAfter] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, prodB.id));
+      const [cart2After] = await ctx.db
+        .select()
+        .from(ctx.schema.carts)
+        .where(eq(ctx.schema.carts.id, cart2Id));
+      expect(prodAAfter.stockQuantity).toBe(4);
+      expect(prodBAfter.stockQuantity).toBe(4);
+      expect(cart2After.status).toBe('active');
+      expect(await ctx.db.select().from(ctx.schema.shopOrders)).toHaveLength(1);
+      expect(await ctx.db.select().from(ctx.schema.shopOrderItems)).toHaveLength(1);
+      expect(await ctx.db.select().from(ctx.schema.shopInvoices)).toHaveLength(1);
     });
   });
 });
