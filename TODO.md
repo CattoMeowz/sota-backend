@@ -30,9 +30,9 @@ Mỗi slice hoàn chỉnh gồm: Zod schema, service (`db` / `tx`), Express rout
 
 - [x] **Public reads** (không cần token; chỉ trả dữ liệu khi cả museum và entity con đều `published` / `is_available = true`, trả `404` nếu item `published` nằm trong museum `draft`/`archived`):
   - [x] `GET /api/v1/museums` (phân trang, sắp xếp `created_at` desc)
-  - [x] `GET /api/v1/museums/:slug` (detail kèm embedded published `artifacts`, `souvenir_products`, available `ticket_types`)
-  - [x] `GET /api/v1/museums/:museumId/artifacts` & `GET /api/v1/artifacts/:id`
-  - [x] `GET /api/v1/museums/:museumId/products` & `GET /api/v1/products/:id`
+  - [x] `GET /api/v1/museums/:slug` (detail kèm embedded published `artifacts` & `souvenir_products` có `primary_media`, và available `ticket_types`)
+  - [x] `GET /api/v1/museums/:museumId/artifacts` & `GET /api/v1/artifacts/:id` (kèm `primary_media`)
+  - [x] `GET /api/v1/products`, `GET /api/v1/museums/:museumId/products` & `GET /api/v1/products/:id` (kèm `primary_media`)
   - [x] `GET /api/v1/museums/:museumId/ticket-types`
   - [x] `GET /api/v1/media` (query `entity_type=artifact|souvenir&entity_id=:id`, sắp xếp `sort_order` asc, kiểm tra parent museum & entity `published`)
 - [x] **Admin reads & writes** (`super_admin` toàn quyền; `admin_user` scoped theo `requireMuseumAdmin`; thấy cả `draft` & `archived`; không có `DELETE`, archive qua `PATCH`; `museum_id` bất biến, `created_by` lấy từ `req.auth.userId`):
@@ -60,7 +60,7 @@ Mỗi slice hoàn chỉnh gồm: Zod schema, service (`db` / `tx`), Express rout
 - [x] Helper dùng chung: xử lý ngày hiện tại theo `Asia/Ho_Chi_Minh` (`UTC+7`), sinh `entry_code` khó đoán, sinh `invoice_number` dạng `TKT-` / `SHP-` từ `invoice_seq`
 - [x] `POST /api/v1/ticket-orders` — transaction: kiểm tra museum `published`, ticket types thuộc museum và `is_available`, `visit_date >= today` (`Asia/Ho_Chi_Minh`), `time_slot` hợp lệ, `items` không rỗng; snapshot `unit_price`, tính `total_amount`, fake payment (`confirmed`/`paid`), sinh `entry_code`, tạo `ticket_invoices` (`TKT-`)
   - Error codes: `museum_not_available`, `ticket_type_unavailable`, `invalid_time_slot`, `invalid_visit_date`, `invalid_items`
-- [x] `GET /api/v1/ticket-orders` & `GET /api/v1/ticket-orders/:id` (owner / museum admin)
+- [x] `GET /api/v1/ticket-orders` & `GET /api/v1/ticket-orders/:id` (owner / museum admin; trả kèm `items` có `ticket_type_name` và `invoice`)
 - [x] `POST /api/v1/ticket-orders/:id/cancel` (owner / museum admin; chỉ khi `confirmed` và trước `visit_date` theo `Asia/Ho_Chi_Minh`; không hoàn tiền)
   - Error codes: `order_not_found`, `not_owner_or_admin`, `order_not_cancellable`, `visit_date_passed`
 - [x] `GET /api/v1/admin/museums/:museumId/ticket-orders` (filter theo `visit_date`, `status`)
@@ -83,10 +83,16 @@ Mỗi slice hoàn chỉnh gồm: Zod schema, service (`db` / `tx`), Express rout
 ### Slice 6 — Media Upload & Management (`docs/api-contract.md` §5 & §9)
 
 - [x] Thêm `multipart/form-data` parser (ví dụ `multer` với memory storage + giới hạn dung lượng) và Supabase Storage helper cho buckets `museum-media` & `souvenir-media` (key `{museum_id}/{entity_type}/{entity_id}/{random_filename}`)
+- [x] `GET /api/v1/admin/media` — lọc theo `museum_id` (bắt buộc), `entity_type?`, `entity_id?`, phân trang `limit`/`offset`
 - [x] `POST /api/v1/admin/media` — kiểm tra quyền museum admin, target entity tồn tại và thuộc cùng `museum_id`, file size, MIME (`image/jpeg`, `image/png`, `image/webp`, `video/mp4`, `video/webm`), extension; upload Storage + insert `media_assets` (xử lý `is_primary` duy nhất)
 - [x] `PATCH /api/v1/admin/media/:id` — `{ sort_order?, is_primary? }`
 - [x] `DELETE /api/v1/admin/media/:id` — xóa row `media_assets` + xóa object trên Storage (best-effort)
 - [x] Tests: mock Storage client, validate MIME/size/extension, cross-museum entity check, `is_primary`, best-effort delete
+
+### Slice 7 — Admin Museum Stats (`docs/api-contract.md` §10)
+
+- [x] `GET /api/v1/admin/museums/:museumId/stats` — thống kê đơn vé & shop đã thanh toán theo cửa sổ ngày `Asia/Ho_Chi_Minh` (`from?`, `to?`, mặc định 30 ngày), tổng doanh thu `bigint` VND và `pending_shop_orders`
+- [x] Tests: RBAC (`401`/`403`/`404`), validation & `invalid_date_range`, ranh giới nửa đêm `UTC+7` nửa mở `[gte, lt)`, cô lập theo museum
 
 ---
 
@@ -95,7 +101,7 @@ Mỗi slice hoàn chỉnh gồm: Zod schema, service (`db` / `tx`), Express rout
 1. **Thiết lập hạ tầng Supabase / Postgres thực tế**
    - [ ] Chạy Drizzle migration (`npm run db:migrate`) lên database Supabase (dùng `DIRECT_URL` port `5432` khi migrate nếu chạy qua pooler) và lên một test Postgres DB riêng.
    - [ ] Tạo 2 public buckets `museum-media` và `souvenir-media` trên Supabase Storage.
-   - [ ] Tạo script/SQL seed tối thiểu cho demo: tài khoản `super_admin` đầu tiên, museum mẫu (`published`/`draft`), `admin_user` + `museum_admins`, artifacts, souvenir products, ticket types.
+   - [x] Tạo script/SQL seed cho demo: tài khoản `super_admin` & museum admin (`admin:create-superadmin`, `admin:create`, `admin:grant`), museums + Smithsonian artifacts (`seed:museums`), souvenir products (`seed:souvenirs`), ticket types (`seed:ticket-types`).
 
 2. **Chạy Integration Test cho Database Transactions**
    - [ ] Bổ sung test suite chạy trên dedicated test Postgres database (không bao giờ chạy trên DB production) để verify `FOR UPDATE`, rollback khi hết hàng, `invoice_seq`, partial unique indexes và các rule ngày giờ `Asia/Ho_Chi_Minh`.
@@ -103,7 +109,7 @@ Mỗi slice hoàn chỉnh gồm: Zod schema, service (`db` / `tx`), Express rout
 3. **Kiểm tra tổng thể & đối chiếu tài liệu**
    - [ ] Audit toàn bộ endpoints, response envelopes (`{ data }`, `{ data, pagination }`, `{ error }`) và error codes khớp 100% với `docs/api-contract.md`.
    - [ ] Rà soát toàn bộ checklist bảo mật trong `docs/auth-guide.md` §6 (kiểm tra đủ `anon`, `normal_user`, `admin_user`, `super_admin` và revoke membership tức thì).
-   - [ ] Cập nhật `docs/` nếu phát sinh thay đổi trong quá trình implement.
+   - [x] Cập nhật `docs/` nếu phát sinh thay đổi trong quá trình implement (`docs/api-contract.md`).
    - [ ] Chạy kiểm tra cuối cùng: `npm run typecheck`, `npm test`, `npm run build`.
 
 4. **Chuẩn bị triển khai (Deployment Readiness)**
