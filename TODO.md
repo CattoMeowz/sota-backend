@@ -101,7 +101,7 @@ Mỗi slice hoàn chỉnh gồm: Zod schema, service (`db` / `tx`), Express rout
 1. **Thiết lập hạ tầng Supabase / Postgres thực tế**
    - [ ] Chạy Drizzle migration (`npm run db:migrate`) lên database Supabase (dùng `DIRECT_URL` port `5432` khi migrate nếu chạy qua pooler) và lên một test Postgres DB riêng.
    - [ ] Tạo 2 public buckets `museum-media` và `souvenir-media` trên Supabase Storage.
-   - [x] Tạo script/SQL seed cho demo: tài khoản `super_admin` & museum admin (`admin:create-superadmin`, `admin:create`, `admin:grant`), museums + Smithsonian artifacts (`seed:museums`), souvenir products (`seed:souvenirs`), ticket types (`seed:ticket-types`).
+   - [x] Tạo script/SQL seed cho demo: tài khoản `super_admin` & museum admin (`admin:create-super`, `admin:create`, `admin:grant`), museums + Smithsonian artifacts (`seed:museums`), souvenir products (`seed:souvenirs`), ticket types (`seed:ticket-types`).
 
 2. **Chạy Integration Test cho Database Transactions**
    - [ ] Bổ sung test suite chạy trên dedicated test Postgres database (không bao giờ chạy trên DB production) để verify `FOR UPDATE`, rollback khi hết hàng, `invoice_seq`, partial unique indexes và các rule ngày giờ `Asia/Ho_Chi_Minh`.
@@ -115,4 +115,4 @@ Mỗi slice hoàn chỉnh gồm: Zod schema, service (`db` / `tx`), Express rout
 4. **Chuẩn bị triển khai (Deployment Readiness)**
    - [ ] Hoàn thiện `.env` cho môi trường chạy thật (`DATABASE_URL` transaction pooler port `6543`, `CORS_ORIGIN`, Supabase URL/keys, bucket names).
    - [ ] Kiểm tra `npm start` sau `npm run build`, xác nhận `GET /health` trả `"supabase": "configured"` và graceful shutdown hoạt động ổn định.
-   - [ ] Viết `README.md` ngắn gọn hướng dẫn cài đặt, biến môi trường, migrate/seed, chạy dev và chạy test.
+   - [x] Viết `README.md` ngắn gọn hướng dẫn cài đặt, biến môi trường, migrate/seed, chạy dev và chạy test.
