@@ -13,6 +13,12 @@ export function sanitizeDatabaseUrl(rawUrl: string): string {
 
 function databaseIdentity(rawUrl: string): string {
   const u = new URL(sanitizeDatabaseUrl(rawUrl));
+  if (u.protocol !== 'postgres:' && u.protocol !== 'postgresql:') {
+    throw new Error('Unsupported database URL protocol');
+  }
+  if (!u.hostname) {
+    throw new Error('Database URL host is required');
+  }
   const path = u.pathname.replace(/\/+$/, '') || '/';
   return `${u.hostname.toLowerCase()}:${u.port || '5432'}${path}`;
 }

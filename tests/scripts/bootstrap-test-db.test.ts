@@ -29,12 +29,20 @@ describe('bootstrap-test-db URL resolution', () => {
     ).toThrow(/TEST_DATABASE_URL is required/);
   });
 
-  it('rejects invalid TEST_DATABASE_URL', () => {
-    expect(() =>
-      resolveTestDatabaseUrl({
-        TEST_DATABASE_URL: 'not-a-valid-url',
-      })
-    ).toThrow(/not a valid Postgres connection URL/);
+  it('rejects invalid or non-Postgres TEST_DATABASE_URL schemes', () => {
+    for (const badUrl of [
+      'not-a-valid-url',
+      'http://localhost:5432/testdb',
+      'https://localhost:5432/testdb',
+      'mysql://user:pass@localhost:3306/testdb',
+      'postgres:///testdb',
+    ]) {
+      expect(() =>
+        resolveTestDatabaseUrl({
+          TEST_DATABASE_URL: badUrl,
+        })
+      ).toThrow(/not a valid Postgres connection URL/);
+    }
   });
 
   it('rejects when TEST_DATABASE_URL points to the same DB as DATABASE_URL even with a different username', () => {
@@ -56,7 +64,7 @@ describe('bootstrap-test-db URL resolution', () => {
     ).toThrow(/same database as DIRECT_URL/);
   });
 
-  it('accepts a dedicated TEST_DATABASE_URL targeting a different database', () => {
+  it('accepts dedicated postgres:// and postgresql:// TEST_DATABASE_URLs', () => {
     const resolved = resolveTestDatabaseUrl({
       TEST_DATABASE_URL:
         'postgres://postgres:postgres@localhost:5433/sota_test?pgbouncer=true',
@@ -66,6 +74,16 @@ describe('bootstrap-test-db URL resolution', () => {
 
     expect(resolved).toBe(
       'postgres://postgres:postgres@localhost:5433/sota_test'
+    );
+
+    const resolvedPostgresql = resolveTestDatabaseUrl({
+      TEST_DATABASE_URL:
+        'postgresql://postgres:postgres@localhost:5433/sota_test',
+      DATABASE_URL: 'postgres://postgres:postgres@localhost:5432/sota_prod',
+    });
+
+    expect(resolvedPostgresql).toBe(
+      'postgresql://postgres:postgres@localhost:5433/sota_test'
     );
   });
 });
