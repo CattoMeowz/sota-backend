@@ -1,6 +1,6 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTodayVN, shiftVnDate } from '../../src/lib/timezone';
 import {
   assignMuseumAdmin,
@@ -92,6 +92,16 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
   });
 
   describe('Group 2: Ticket orders transaction, generated line_total, TKT-seq & VN dates', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // Noon in Asia/Ho_Chi_Minh (12:00+07:00) so VN calendar date never crosses midnight mid-test
+      vi.setSystemTime(new Date('2026-06-15T05:00:00.000Z'));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     it('creates ticket order, generated line_total items, and TKT-<seq> invoice atomically', async () => {
       const buyer = await seedAuthUser({ email: 'buyer@test.local' });
       const museum = await seedMuseum({ status: 'published' });
@@ -179,6 +189,7 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
           time_slot: '09:00-11:00',
           items: [{ ticket_type_id: ticket.id, quantity: 1 }],
         });
+      expect(todayOrderRes.status).toBe(201);
       const todayOrder = todayOrderRes.body.data.order;
 
       const futureOrderRes = await request(ctx.app)
@@ -190,6 +201,7 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
           time_slot: '11:00-13:00',
           items: [{ ticket_type_id: ticket.id, quantity: 1 }],
         });
+      expect(futureOrderRes.status).toBe(201);
       const futureOrder = futureOrderRes.body.data.order;
       expect(futureOrderRes.body.data.invoice.invoice_number).toBe('TKT-2');
 
@@ -225,6 +237,48 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
         .send({ entry_code: todayOrder.entry_code });
       expect(secondRedeem.status).toBe(400);
       expect(secondRedeem.body.error.code).toBe('already_used');
+    });
+
+    it('rolls back ticket_orders and ticket_order_items when invoice insert fails mid-transaction', async () => {
+      const buyer = await seedAuthUser({ email: 'rollback-buyer@test.local' });
+      const museum = await seedMuseum({ status: 'published' });
+      const ticket = await seedTicketType(museum.id, { price: '100000.00' });
+      const todayVN = getTodayVN();
+
+      const firstOrder = await request(ctx.app)
+        .post('/api/v1/ticket-orders')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          museum_id: museum.id,
+          visit_date: todayVN,
+          time_slot: '09:00-11:00',
+          items: [{ ticket_type_id: ticket.id, quantity: 1 }],
+        });
+      expect(firstOrder.status).toBe(201);
+      expect(firstOrder.body.data.invoice.invoice_number).toBe('TKT-1');
+
+      // Rewind invoice_seq so the next transaction inserts order+items and fails on TKT-1 unique constraint
+      await ctx.db.execute(sql`ALTER SEQUENCE public.invoice_seq RESTART WITH 1`);
+
+      const failedOrder = await request(ctx.app)
+        .post('/api/v1/ticket-orders')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          museum_id: museum.id,
+          visit_date: todayVN,
+          time_slot: '11:00-13:00',
+          items: [{ ticket_type_id: ticket.id, quantity: 2 }],
+        });
+      expect(failedOrder.status).toBe(409);
+      expect(failedOrder.body.error.code).toBe('conflict');
+
+      const orders = await ctx.db.select().from(ctx.schema.ticketOrders);
+      const items = await ctx.db.select().from(ctx.schema.ticketOrderItems);
+      const invoices = await ctx.db.select().from(ctx.schema.ticketInvoices);
+      expect(orders).toHaveLength(1);
+      expect(orders[0].id).toBe(firstOrder.body.data.order.id);
+      expect(items).toHaveLength(1);
+      expect(invoices).toHaveLength(1);
     });
   });
 });
