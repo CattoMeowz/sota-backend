@@ -11,22 +11,52 @@ export function sanitizeDatabaseUrl(rawUrl: string): string {
   return parsed.toString();
 }
 
+function databaseIdentity(rawUrl: string): string {
+  const u = new URL(sanitizeDatabaseUrl(rawUrl));
+  return `${decodeURIComponent(u.username)}@${u.hostname.toLowerCase()}:${u.port || '5432'}${u.pathname}`;
+}
+
 /**
- * Resolves the target test database connection URL in safe priority order:
- * `TEST_DATABASE_URL` -> `DIRECT_URL` -> `DATABASE_URL`.
+ * Resolves `TEST_DATABASE_URL` exclusively for test database operations.
+ * Never falls back to `DIRECT_URL` or `DATABASE_URL`. The equality guard is
+ * defense-in-depth (it cannot detect the same Supabase DB reached via
+ * different pooler/direct hostnames).
  */
-export function resolveBootstrapDatabaseUrl(
+export function resolveTestDatabaseUrl(
   envVars: NodeJS.ProcessEnv = process.env
 ): string {
-  const raw =
-    envVars.TEST_DATABASE_URL?.trim() ||
-    envVars.DIRECT_URL?.trim() ||
-    envVars.DATABASE_URL?.trim();
-
+  const raw = envVars.TEST_DATABASE_URL?.trim();
   if (!raw) {
     throw new Error(
-      'TEST_DATABASE_URL, DIRECT_URL, or DATABASE_URL must be set to bootstrap the test database.'
+      'TEST_DATABASE_URL is required and must point to a dedicated, disposable test database. This script never falls back to DIRECT_URL or DATABASE_URL.'
     );
+  }
+
+  let target: string;
+  try {
+    target = databaseIdentity(raw);
+  } catch {
+    throw new Error('TEST_DATABASE_URL is not a valid Postgres connection URL.');
+  }
+
+  for (const name of ['DATABASE_URL', 'DIRECT_URL'] as const) {
+    const otherRaw = envVars[name]?.trim();
+    if (!otherRaw) {
+      continue;
+    }
+
+    let otherIdentity: string;
+    try {
+      otherIdentity = databaseIdentity(otherRaw);
+    } catch {
+      continue;
+    }
+
+    if (otherIdentity === target) {
+      throw new Error(
+        `TEST_DATABASE_URL points to the same database as ${name}. Refusing to bootstrap; use a dedicated test database.`
+      );
+    }
   }
 
   return sanitizeDatabaseUrl(raw);
@@ -37,7 +67,7 @@ export function resolveBootstrapDatabaseUrl(
  * instance before running Drizzle migrations (`public.users.id -> auth.users.id`).
  */
 export async function bootstrapTestDb(
-  databaseUrl: string = resolveBootstrapDatabaseUrl()
+  databaseUrl: string = resolveTestDatabaseUrl()
 ): Promise<void> {
   const sql = postgres(sanitizeDatabaseUrl(databaseUrl), {
     max: 1,
@@ -58,9 +88,11 @@ export async function bootstrapTestDb(
 
 export async function main(): Promise<void> {
   try {
-    const url = resolveBootstrapDatabaseUrl();
+    const url = resolveTestDatabaseUrl();
     await bootstrapTestDb(url);
-    console.log('[bootstrap-test-db] Ensured auth.users schema and table.');
+    console.log(
+      '[bootstrap-test-db] Ensured auth.users schema and table on TEST_DATABASE_URL.'
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[bootstrap-test-db] Failed: ${message}`);

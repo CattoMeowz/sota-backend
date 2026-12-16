@@ -113,6 +113,8 @@ npm run test:watch      # run Vitest in watch mode
 
 Unit and route tests mock Supabase Auth, Storage, and Drizzle database clients so they run offline without database credentials.
 
+Database integration tests and `npx tsx scripts/bootstrap-test-db.ts` require `TEST_DATABASE_URL` pointing to a dedicated, disposable Postgres database. The bootstrap script never falls back to `DIRECT_URL`/`DATABASE_URL` and refuses to run when `TEST_DATABASE_URL` resolves to the same database as either of them.
+
 ## Project Documentation
 
 - [AGENTS.md](AGENTS.md): engineering constraints and architecture rules
