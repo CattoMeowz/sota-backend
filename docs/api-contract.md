@@ -31,7 +31,7 @@ Base: `<express-server-origin>/api/v1` (Auth endpoints are on Supabase: `https:/
 - IDs are UUIDs; timestamps are ISO 8601 UTC; dates are `YYYY-MM-DD`; money is a decimal string/number in VND (`numeric(12, 2)`).
 - Missing or invalid token → `401`; insufficient role or museum membership → `403`; missing or invisible resource → `404`; unique/FK conflict → `409`; validation or business rule failure → `400`; payload or file size exceeds limit → `413`.
 - Error shape: `{"error": {"code": "<error_token>", "message": "<human_readable_message>", "details"?: ...}}`. Clients branch on `error.code`, not on `error.message`.
-- Clients never send `user_id`, `created_at`, `updated_at`, `created_by`, generated columns (`line_total`, `total_amount`), `payment_status`, `entry_code`, or `shipping_fee`.
+- Clients never send `user_id`, `created_at`, `updated_at`, `completed_at`, `created_by`, generated columns (`line_total`, `total_amount`), `payment_status`, `entry_code`, or `shipping_fee`.
 
 ## 2. Auth endpoints (Supabase Auth)
 
@@ -152,7 +152,7 @@ No direct POST/PATCH/DELETE on invoices or order totals.
 | GET | `/api/v1/shop-orders/:id` | owner / museum admin | Order detail with items and invoice |
 | POST | `/api/v1/shop-orders/:id/cancel` | owner / museum admin | Allowed while `confirmed` and before `shipped`. Sets `cancelled` and restores `stock_quantity`; no refund. |
 | GET | `/api/v1/admin/museums/:museumId/shop-orders` | admin | Fulfillment queue for managed museum (filterable by `status`) |
-| PATCH | `/api/v1/admin/shop-orders/:id/fulfillment` | admin | Body: `{status: "shipped" \| "completed"}`. Allows `confirmed → shipped → completed`. |
+| PATCH | `/api/v1/admin/shop-orders/:id/fulfillment` | admin | Body: `{status: "shipped" \| "completed"}`. Allows `confirmed → shipped → completed`; sets `completed_at` when transitioning to `completed`. |
 
 `POST /api/v1/carts/:cartId/checkout` error codes: `cart_not_found`, `cart_not_active`, `cart_empty`, `product_unavailable`, `out_of_stock`.
 

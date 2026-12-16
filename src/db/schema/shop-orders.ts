@@ -1,5 +1,5 @@
 import { sql, type SQL } from 'drizzle-orm';
-import { check, index, pgTable, text, uuid } from 'drizzle-orm/pg-core';
+import { check, index, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import {
   currencyCheck,
   currencyColumn,
@@ -34,6 +34,7 @@ export const shopOrders = pgTable(
     shippingPhone: text('shipping_phone').notNull(),
     shippingAddress: text('shipping_address').notNull(),
     shippingCity: text('shipping_city'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
     ...timestamps(),
   },
   (t) => [

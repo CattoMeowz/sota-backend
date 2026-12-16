@@ -276,6 +276,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
             const record = {
               ...item,
               id,
+              completedAt: item.completedAt ?? null,
               createdAt: now,
               updatedAt: now,
               issuedAt: now,
@@ -362,6 +363,9 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           }
           if (values.status) {
             order.status = values.status;
+          }
+          if ('completedAt' in values) {
+            order.completedAt = values.completedAt;
           }
           order.updatedAt = new Date();
           mockState.shopOrders.set(targetId, order);
@@ -504,6 +508,7 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
     shippingPhone?: string;
     shippingAddress?: string;
     shippingCity?: string;
+    completedAt?: Date | null;
     createdAt?: Date;
     items?: Array<{
       id?: string;
@@ -543,6 +548,7 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
       shippingPhone: opts.shippingPhone ?? '0901234567',
       shippingAddress: opts.shippingAddress ?? '123 Le Loi, District 1',
       shippingCity: opts.shippingCity ?? 'Ho Chi Minh City',
+      completedAt: opts.completedAt ?? null,
       createdAt: now,
       updatedAt: now,
     };
@@ -993,6 +999,8 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
     expect(order.shipping_phone ?? order.shippingPhone).toBe('0901234567');
     expect(order.shipping_address ?? order.shippingAddress).toBe('123 Le Loi, District 1');
     expect(order.shipping_city ?? order.shippingCity).toBe('Ho Chi Minh City');
+    expect(order.completed_at).toBeNull();
+    expect(order.completedAt).toBeNull();
 
     // Check order items
     expect(items).toHaveLength(2);
@@ -1217,6 +1225,8 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
       const { order, items, invoice } = res.body.data;
       expect(order.id).toBe(testOrderId);
       expect(order.status).toBe('confirmed');
+      expect(order.completed_at).toBeNull();
+      expect(order.completedAt).toBeNull();
       expect(order.subtotal).toBe('150000.00');
       expect(order.shipping_fee ?? order.shippingFee).toBe('30000.00');
       expect(items).toHaveLength(1);
@@ -1619,6 +1629,13 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
         .send({});
       expect(res2.status).toBe(400);
       expect(res2.body.error?.code).toBe('validation_error');
+
+      const res3 = await request(app)
+        .patch(`/api/v1/admin/shop-orders/${testOrderId}/fulfillment`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'completed', completed_at: '2026-01-01T00:00:00.000Z' });
+      expect(res3.status).toBe(400);
+      expect(res3.body.error?.code).toBe('validation_error');
     });
 
     it('returns 404 order_not_found when order does not exist', async () => {
@@ -1728,10 +1745,13 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
       expect(res.status).toBe(200);
       expect(res.body.data.id).toBe(testOrderId);
       expect(res.body.data.status).toBe('shipped');
+      expect(res.body.data.completed_at).toBeNull();
+      expect(res.body.data.completedAt).toBeNull();
       expect(mockState.shopOrders.get(testOrderId)!.status).toBe('shipped');
+      expect(mockState.shopOrders.get(testOrderId)!.completedAt).toBeNull();
     });
 
-    it('successfully transitions from shipped to completed', async () => {
+    it('successfully transitions from shipped to completed and sets completed_at', async () => {
       seedShopOrder({
         id: testOrderId,
         userId: validUserId,
@@ -1739,15 +1759,47 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
         status: 'shipped',
       });
 
+      const before = Date.now();
       const res = await request(app)
         .patch(`/api/v1/admin/shop-orders/${testOrderId}/fulfillment`)
         .set('Authorization', `Bearer ${adminToken}`)
         .send({ status: 'completed' });
+      const after = Date.now();
 
       expect(res.status).toBe(200);
       expect(res.body.data.id).toBe(testOrderId);
       expect(res.body.data.status).toBe('completed');
-      expect(mockState.shopOrders.get(testOrderId)!.status).toBe('completed');
+      expect(typeof res.body.data.completed_at).toBe('string');
+      expect(res.body.data.completedAt).toBe(res.body.data.completed_at);
+
+      const completedMs = new Date(res.body.data.completed_at).getTime();
+      expect(completedMs).toBeGreaterThanOrEqual(before);
+      expect(completedMs).toBeLessThanOrEqual(after);
+
+      const stored = mockState.shopOrders.get(testOrderId)!;
+      expect(stored.status).toBe('completed');
+      expect(stored.completedAt).toBeInstanceOf(Date);
+      expect(stored.completedAt.toISOString()).toBe(res.body.data.completed_at);
+
+      // Verify completed_at is returned on GET detail as well
+      const detailRes = await request(app)
+        .get(`/api/v1/shop-orders/${testOrderId}`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(detailRes.status).toBe(200);
+      expect(detailRes.body.data.order.completed_at).toBe(
+        res.body.data.completed_at
+      );
+
+      // Re-completing is rejected and does not overwrite completed_at
+      const repeatRes = await request(app)
+        .patch(`/api/v1/admin/shop-orders/${testOrderId}/fulfillment`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'completed' });
+      expect(repeatRes.status).toBe(400);
+      expect(repeatRes.body.error?.code).toBe('invalid_transition');
+      expect(mockState.shopOrders.get(testOrderId)!.completedAt.toISOString()).toBe(
+        res.body.data.completed_at
+      );
     });
 
     it('allows super admin to update fulfillment status', async () => {
