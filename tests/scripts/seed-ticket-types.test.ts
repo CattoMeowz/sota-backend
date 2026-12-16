@@ -89,15 +89,15 @@ describe('Seed Ticket Types Script (scripts/seed-ticket-types.ts)', () => {
           expect(item.currency).toBe('VND');
           expect(item.isAvailable).toBe(true);
           expect(item.price).toMatch(/^\d+\.\d{2}$/);
+          expect(item.name).not.toMatch(/IMAX|Planetarium/i);
         }
       }
     });
 
     it('returns museum-specific tickets and falls back to DEFAULT_TICKET_TYPES for unknown slugs', () => {
       const airAndSpace = getTicketTypesForMuseumSlug('national-air-and-space-museum');
-      expect(airAndSpace).toHaveLength(7);
-      expect(airAndSpace.some((t) => t.price === '225000.00')).toBe(true);
-      expect(airAndSpace.some((t) => t.price === '325000.00')).toBe(true);
+      expect(airAndSpace).toHaveLength(2);
+      expect(airAndSpace[0].name).toContain('Timed-Entry Pass');
 
       const naturalHistory = getTicketTypesForMuseumSlug('national-museum-of-natural-history');
       expect(naturalHistory).toHaveLength(2);
@@ -157,10 +157,10 @@ describe('Seed Ticket Types Script (scripts/seed-ticket-types.ts)', () => {
         museumsTargeted: 6,
         museumsFound: 6,
         missingMuseums: [],
-        created: 17,
+        created: 12,
         skipped: 0,
       });
-      expect(tickets).toHaveLength(17);
+      expect(tickets).toHaveLength(12);
       expect(tx.insert).toHaveBeenCalledTimes(1);
 
       const secondRun = await seedTicketTypes({ dbClient: dbClient as any });
@@ -169,9 +169,9 @@ describe('Seed Ticket Types Script (scripts/seed-ticket-types.ts)', () => {
         museumsFound: 6,
         missingMuseums: [],
         created: 0,
-        skipped: 17,
+        skipped: 12,
       });
-      expect(tickets).toHaveLength(17);
+      expect(tickets).toHaveLength(12);
       expect(tx.insert).toHaveBeenCalledTimes(1);
     });
 
@@ -201,11 +201,11 @@ describe('Seed Ticket Types Script (scripts/seed-ticket-types.ts)', () => {
         museumsTargeted: 2,
         museumsFound: 1,
         missingMuseums: ['national-portrait-gallery'],
-        created: 6,
+        created: 1,
         skipped: 1,
       });
       expect(insertedBatches).toHaveLength(1);
-      expect(insertedBatches[0]).toHaveLength(6);
+      expect(insertedBatches[0]).toHaveLength(1);
       expect(insertedBatches[0].every((row) => row.museumId === presentMuseum.id)).toBe(true);
     });
   });
@@ -216,7 +216,7 @@ describe('Seed Ticket Types Script (scripts/seed-ticket-types.ts)', () => {
         museumsTargeted: 6,
         museumsFound: 6,
         missingMuseums: [],
-        created: 17,
+        created: 12,
         skipped: 0,
       });
       const closeDbFn = vi.fn().mockResolvedValue(undefined);
@@ -224,7 +224,7 @@ describe('Seed Ticket Types Script (scripts/seed-ticket-types.ts)', () => {
 
       try {
         const result = await main({ seedFn, closeDbFn });
-        expect(result.created).toBe(17);
+        expect(result.created).toBe(12);
         expect(seedFn).toHaveBeenCalledTimes(1);
         expect(closeDbFn).toHaveBeenCalledTimes(1);
       } finally {
