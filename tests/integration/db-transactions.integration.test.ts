@@ -9,6 +9,7 @@ import {
   resetTestDatabase,
   seedAuthUser,
   seedMuseum,
+  seedProduct,
   seedTicketType,
   teardownIntegrationContext,
   type IntegrationContext,
@@ -279,6 +280,195 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
       expect(orders[0].id).toBe(firstOrder.body.data.order.id);
       expect(items).toHaveLength(1);
       expect(invoices).toHaveLength(1);
+    });
+  });
+
+  describe('Group 3: Shop checkout FOR UPDATE, generated total_amount, SHP-seq & stock rollback', () => {
+    it('checks out cart atomically, decrements stock, generates SHP-<seq>, and restores stock on cancel', async () => {
+      const buyer = await seedAuthUser({ email: 'shopper@test.local' });
+      const museum = await seedMuseum({ status: 'published' });
+      const prodA = await seedProduct(museum.id, { price: '120000.00', stockQuantity: 5 });
+      const prodB = await seedProduct(museum.id, { price: '45000.00', stockQuantity: 3 });
+
+      const cartRes = await request(ctx.app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ museum_id: museum.id });
+      expect(cartRes.status).toBe(201);
+      const cartId = cartRes.body.data.id;
+
+      const addA = await request(ctx.app)
+        .post(`/api/v1/carts/${cartId}/items`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ product_id: prodA.id, quantity: 2 });
+      expect(addA.status).toBe(201);
+
+      const addB = await request(ctx.app)
+        .post(`/api/v1/carts/${cartId}/items`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ product_id: prodB.id, quantity: 1 });
+      expect(addB.status).toBe(201);
+
+      const checkoutRes = await request(ctx.app)
+        .post(`/api/v1/carts/${cartId}/checkout`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({
+          shipping_name: 'Nguyen Van A',
+          shipping_phone: '0901234567',
+          shipping_address: '123 Le Loi',
+          shipping_city: 'Ho Chi Minh',
+        });
+
+      expect(checkoutRes.status).toBe(201);
+      const { order, items, invoice } = checkoutRes.body.data;
+      expect(order.status).toBe('confirmed');
+      expect(order.payment_status).toBe('paid');
+      expect(order.subtotal).toBe('285000.00');
+      expect(order.shipping_fee).toBe('30000.00');
+      expect(order.total_amount).toBe('315000.00');
+      expect(invoice.invoice_number).toBe('SHP-1');
+      expect(invoice.total_amount).toBe('315000.00');
+      expect(items).toHaveLength(2);
+
+      const [dbCart] = await ctx.db
+        .select()
+        .from(ctx.schema.carts)
+        .where(eq(ctx.schema.carts.id, cartId));
+      expect(dbCart.status).toBe('converted');
+
+      const [dbProdA] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, prodA.id));
+      const [dbProdB] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, prodB.id));
+      expect(dbProdA.stockQuantity).toBe(3);
+      expect(dbProdB.stockQuantity).toBe(2);
+
+      const cancelRes = await request(ctx.app)
+        .post(`/api/v1/shop-orders/${order.id}/cancel`)
+        .set('Authorization', `Bearer ${buyer.token}`);
+      expect(cancelRes.status).toBe(200);
+      expect(cancelRes.body.data.status).toBe('cancelled');
+
+      const [restoredA] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, prodA.id));
+      const [restoredB] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, prodB.id));
+      expect(restoredA.stockQuantity).toBe(5);
+      expect(restoredB.stockQuantity).toBe(3);
+
+      const repeatCancel = await request(ctx.app)
+        .post(`/api/v1/shop-orders/${order.id}/cancel`)
+        .set('Authorization', `Bearer ${buyer.token}`);
+      expect(repeatCancel.status).toBe(400);
+      expect(repeatCancel.body.error.code).toBe('order_not_cancellable');
+    });
+
+    it('rolls back entire transaction when out of stock and serializes concurrent FOR UPDATE checkouts', async () => {
+      const buyer1 = await seedAuthUser({ email: 'race1@test.local' });
+      const buyer2 = await seedAuthUser({ email: 'race2@test.local' });
+      const museum = await seedMuseum({ status: 'published' });
+      const plentyProd = await seedProduct(museum.id, { price: '50000.00', stockQuantity: 5 });
+      const scarceProd = await seedProduct(museum.id, { price: '70000.00', stockQuantity: 1 });
+
+      // Part A: second item exceeds stock -> full rollback, cart remains active
+      const failCartRes = await request(ctx.app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${buyer1.token}`)
+        .send({ museum_id: museum.id });
+      expect(failCartRes.status).toBe(201);
+      const failCartId = failCartRes.body.data.id;
+
+      const addFailA = await request(ctx.app)
+        .post(`/api/v1/carts/${failCartId}/items`)
+        .set('Authorization', `Bearer ${buyer1.token}`)
+        .send({ product_id: plentyProd.id, quantity: 2 });
+      expect(addFailA.status).toBe(201);
+      const addFailB = await request(ctx.app)
+        .post(`/api/v1/carts/${failCartId}/items`)
+        .set('Authorization', `Bearer ${buyer1.token}`)
+        .send({ product_id: scarceProd.id, quantity: 2 });
+      expect(addFailB.status).toBe(201);
+
+      const oosCheckout = await request(ctx.app)
+        .post(`/api/v1/carts/${failCartId}/checkout`)
+        .set('Authorization', `Bearer ${buyer1.token}`)
+        .send({
+          shipping_name: 'Buyer One',
+          shipping_phone: '0900000001',
+          shipping_address: '100 Main St',
+        });
+      expect(oosCheckout.status).toBe(400);
+      expect(oosCheckout.body.error.code).toBe('out_of_stock');
+
+      const [plentyAfterOos] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, plentyProd.id));
+      expect(plentyAfterOos.stockQuantity).toBe(5);
+      expect(await ctx.db.select().from(ctx.schema.shopOrders)).toHaveLength(0);
+
+      // Part B: adjust cart 1 to qty=1, create cart 2 with qty=1, race concurrently
+      const cart1Items = await ctx.db
+        .select()
+        .from(ctx.schema.cartItems)
+        .where(eq(ctx.schema.cartItems.cartId, failCartId));
+      const scarceCartItem = cart1Items.find((i) => i.productId === scarceProd.id)!;
+      const patchQty = await request(ctx.app)
+        .patch(`/api/v1/carts/${failCartId}/items/${scarceCartItem.id}`)
+        .set('Authorization', `Bearer ${buyer1.token}`)
+        .send({ quantity: 1 });
+      expect(patchQty.status).toBe(200);
+
+      const cart2Res = await request(ctx.app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${buyer2.token}`)
+        .send({ museum_id: museum.id });
+      expect(cart2Res.status).toBe(201);
+      const cart2Id = cart2Res.body.data.id;
+      const addCart2 = await request(ctx.app)
+        .post(`/api/v1/carts/${cart2Id}/items`)
+        .set('Authorization', `Bearer ${buyer2.token}`)
+        .send({ product_id: scarceProd.id, quantity: 1 });
+      expect(addCart2.status).toBe(201);
+
+      const [res1, res2] = await Promise.all([
+        request(ctx.app)
+          .post(`/api/v1/carts/${failCartId}/checkout`)
+          .set('Authorization', `Bearer ${buyer1.token}`)
+          .send({
+            shipping_name: 'Buyer One',
+            shipping_phone: '0900000001',
+            shipping_address: '100 Main St',
+          }),
+        request(ctx.app)
+          .post(`/api/v1/carts/${cart2Id}/checkout`)
+          .set('Authorization', `Bearer ${buyer2.token}`)
+          .send({
+            shipping_name: 'Buyer Two',
+            shipping_phone: '0900000002',
+            shipping_address: '200 Second St',
+          }),
+      ]);
+
+      const statuses = [res1.status, res2.status].sort();
+      expect(statuses).toEqual([201, 400]);
+      const loser = res1.status === 400 ? res1 : res2;
+      expect(loser.body.error.code).toBe('out_of_stock');
+
+      const [scarceFinal] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, scarceProd.id));
+      expect(scarceFinal.stockQuantity).toBe(0);
+      expect(await ctx.db.select().from(ctx.schema.shopOrders)).toHaveLength(1);
     });
   });
 });
