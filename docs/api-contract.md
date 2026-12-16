@@ -173,7 +173,7 @@ Buckets `museum-media` and `souvenir-media` are public. Object keys follow `{mus
 |---|---|---|---|
 | GET | `/api/v1/admin/museums/:museumId/stats` | admin | Query: `from?`, `to?` (`YYYY-MM-DD`, defaults to last 30 days in `Asia/Ho_Chi_Minh`). Aggregates `payment_status = 'paid'` ticket & shop revenue (`VND`), counts `pending_shop_orders` (`status = 'confirmed'`), and returns `{ museum_id, from, to, timezone, currency, summary, daily }`. |
 
-`GET /api/v1/admin/museums/:museumId/stats` error codes: `not_found`, `not_museum_admin`, `invalid_date_range`.
+`GET /api/v1/admin/museums/:museumId/stats` error codes: `validation_error`, `not_found`, `not_museum_admin`, `invalid_date_range`.
 
 ## 11. Not provided
 
