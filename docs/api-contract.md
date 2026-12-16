@@ -68,11 +68,12 @@ No token required. Only `published` museums and their `published` / available ch
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/museums` | List published museums (`limit`, `offset`, ordered by `created_at` desc) |
-| GET | `/api/v1/museums/:slug` | Published museum detail with embedded published `artifacts`, `souvenir_products`, and available `ticket_types` |
-| GET | `/api/v1/museums/:museumId/artifacts` | Published artifacts of a published museum |
-| GET | `/api/v1/artifacts/:id` | Published artifact detail (requires parent museum `published`) |
-| GET | `/api/v1/museums/:museumId/products` | Published souvenir products of a published museum |
-| GET | `/api/v1/products/:id` | Published souvenir product detail (requires parent museum `published`) |
+| GET | `/api/v1/museums/:slug` | Published museum detail with embedded published `artifacts` (with `primary_media`), `souvenir_products` (with `primary_media`), and available `ticket_types` |
+| GET | `/api/v1/museums/:museumId/artifacts` | Published artifacts of a published museum (each with `primary_media`) |
+| GET | `/api/v1/artifacts/:id` | Published artifact detail (with `primary_media`; requires parent museum `published`) |
+| GET | `/api/v1/products` | List published souvenir products across published museums (`museum_id?`, `museum_slug?`, `limit`, `offset`; each with `museum_slug`, `museum_name`, and `primary_media`) |
+| GET | `/api/v1/museums/:museumId/products` | Published souvenir products of a published museum (each with `primary_media`) |
+| GET | `/api/v1/products/:id` | Published souvenir product detail (with `primary_media`; requires parent museum `published`) |
 | GET | `/api/v1/museums/:museumId/ticket-types` | Available ticket types of a published museum |
 | GET | `/api/v1/media` | Query: `entity_type=artifact\|souvenir&entity_id=:id`; ordered by `sort_order` asc (requires parent museum & entity `published`) |
 
@@ -98,6 +99,7 @@ Admin reads include `draft` and `archived` rows for managed museums:
 | GET | `/api/v1/admin/museums/:museumId/ticket-types` | admin | Including unavailable types |
 | POST | `/api/v1/admin/museums/:museumId/ticket-types` | admin | `{name, description?, price, is_available?}` |
 | PATCH | `/api/v1/admin/ticket-types/:id` | admin | Including `price`, `is_available` |
+| GET | `/api/v1/admin/media` | admin | Query: `museum_id` (required), `entity_type?`, `entity_id?`, `limit`, `offset`; ordered by `sort_order` asc, `created_at` desc, `id` asc |
 | POST | `/api/v1/admin/media` | admin | `multipart/form-data`: `file` + `{museum_id, entity_type, entity_id, media_type, sort_order?, is_primary?}` |
 | PATCH | `/api/v1/admin/media/:id` | admin | `{sort_order?, is_primary?}` |
 | DELETE | `/api/v1/admin/media/:id` | admin | Deletes `media_assets` row + best-effort Storage object deletion |
@@ -129,8 +131,8 @@ No direct POST/PATCH/DELETE on invoices or order totals.
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | POST | `/api/v1/ticket-orders` | authenticated | Body: `{museum_id, visit_date, time_slot, items: [{ticket_type_id, quantity}]}`. Creates order + items from current prices, runs fake payment (`confirmed`/`paid`), generates `entry_code`, creates `TKT-` invoice. Returns order with items and invoice. |
-| GET | `/api/v1/ticket-orders` | authenticated | Own ticket orders (`limit`, `offset`) |
-| GET | `/api/v1/ticket-orders/:id` | owner / museum admin | Order detail with items and invoice |
+| GET | `/api/v1/ticket-orders` | authenticated | Own ticket orders (`limit`, `offset`), each with `items` (including `ticket_type_name`) and `invoice` |
+| GET | `/api/v1/ticket-orders/:id` | owner / museum admin | Order detail with `items` (including `ticket_type_name`) and `invoice` |
 | POST | `/api/v1/ticket-orders/:id/cancel` | owner / museum admin | Allowed while `confirmed` and before `visit_date` (`Asia/Ho_Chi_Minh`). Sets `cancelled`; no refund. |
 | GET | `/api/v1/admin/museums/:museumId/ticket-orders` | admin | Gate list for managed museum (filterable by `visit_date`, `status`) |
 | POST | `/api/v1/admin/ticket-orders/redeem` | admin | Body: `{entry_code}`. Requires active membership in order's museum, `status = confirmed`, and `visit_date` = today in `Asia/Ho_Chi_Minh`. Sets `used` / `used_at`. |
@@ -165,6 +167,14 @@ Buckets `museum-media` and `souvenir-media` are public. Object keys follow `{mus
 - Admin uploads go through `POST /api/v1/admin/media` (`multipart/form-data`). Maximum file size is 10 MB (files exceeding limit return `413 payload_too_large`). Express validates museum admin scope, file size, binary signature, MIME type (`image/jpeg`, `image/png`, `image/webp`, `video/mp4`, `video/webm`), and matching extension before uploading to Supabase Storage (or S3-compatible endpoint) and inserting the `media_assets` row.
 - Public reads use the bucket public URL (`GET /storage/v1/object/public/{bucket}/{path}`); signed URLs are not used in this demo.
 
-## 10. Not provided
+## 10. Museum stats — admin
+
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| GET | `/api/v1/admin/museums/:museumId/stats` | admin | Query: `from?`, `to?` (`YYYY-MM-DD`, defaults to last 30 days in `Asia/Ho_Chi_Minh`). Aggregates `payment_status = 'paid'` ticket & shop revenue (`VND`), counts `pending_shop_orders` (`status = 'confirmed'`), and returns `{ museum_id, from, to, timezone, currency, summary, daily }`. |
+
+`GET /api/v1/admin/museums/:museumId/stats` error codes: `validation_error`, `not_found`, `not_museum_admin`, `invalid_date_range`.
+
+## 11. Not provided
 
 No endpoints for role/membership provisioning, real payments or webhooks, refunds, audit logs, account deletion, capacity checks, configurable slots, multi-museum carts/orders, per-person QR codes, search, or notifications. Catalog rows are never deleted, only archived; invoices are never modified.

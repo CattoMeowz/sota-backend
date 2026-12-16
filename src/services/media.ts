@@ -1,8 +1,8 @@
 import path from 'path';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ne } from 'drizzle-orm';
 import { env } from '../config/env';
 import { db } from '../db';
-import { artifacts, mediaAssets, souvenirProducts } from '../db/schema';
+import { artifacts, mediaAssets, museums, souvenirProducts } from '../db/schema';
 import { canManageMuseum } from '../lib/auth';
 import {
   BadRequestError,
@@ -163,6 +163,70 @@ export interface CreateAdminMediaInput {
   file: Express.Multer.File;
   sortOrder?: number;
   isPrimary?: boolean;
+}
+
+export interface ListAdminMediaOptions {
+  museum_id: string;
+  entity_type?: 'artifact' | 'souvenir';
+  entity_id?: string;
+  limit: number;
+  offset: number;
+}
+
+/** Lists media assets of a museum (including draft/archived entities) for an authorized admin. */
+export async function listAdminMedia(
+  userId: string,
+  options: ListAdminMediaOptions
+) {
+  const [museum] = await db
+    .select({ id: museums.id })
+    .from(museums)
+    .where(eq(museums.id, options.museum_id))
+    .limit(1);
+
+  if (!museum) {
+    throw new NotFoundError('Museum not found');
+  }
+
+  const allowed = await canManageMuseum(userId, options.museum_id);
+  if (!allowed) {
+    throw new ForbiddenError(
+      'Museum admin access required',
+      'not_museum_admin'
+    );
+  }
+
+  const conditions = [eq(mediaAssets.museumId, options.museum_id)];
+  if (options.entity_type) {
+    conditions.push(eq(mediaAssets.entityType, options.entity_type));
+  }
+  if (options.entity_id) {
+    conditions.push(eq(mediaAssets.entityId, options.entity_id));
+  }
+
+  const whereCondition = and(...conditions);
+
+  const [{ total }] = await db
+    .select({ total: count() })
+    .from(mediaAssets)
+    .where(whereCondition);
+
+  const media = await db
+    .select(mediaAssetFields)
+    .from(mediaAssets)
+    .where(whereCondition)
+    .orderBy(
+      asc(mediaAssets.sortOrder),
+      desc(mediaAssets.createdAt),
+      asc(mediaAssets.id)
+    )
+    .limit(options.limit)
+    .offset(options.offset);
+
+  return {
+    media,
+    total: Number(total),
+  };
 }
 
 /** Uploads file to Supabase Storage and creates media_assets row in a safe transaction. */
