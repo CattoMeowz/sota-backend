@@ -52,17 +52,40 @@ export async function getUserActiveCarts(
   }
 
   const cartIds = cartRows.map((c) => c.id);
-  const itemRows = await db
-    .select()
-    .from(cartItems)
-    .where(inArray(cartItems.cartId, cartIds));
+  const museumIds = Array.from(new Set(cartRows.map((c) => c.museumId)));
 
-  const productIds = Array.from(new Set(itemRows.map((i) => i.productId)));
+  const [itemRows, publishedMuseums] = await Promise.all([
+    db
+      .select()
+      .from(cartItems)
+      .where(inArray(cartItems.cartId, cartIds)),
+    db
+      .select({ id: museums.id, status: museums.status })
+      .from(museums)
+      .where(
+        and(inArray(museums.id, museumIds), eq(museums.status, 'published'))
+      ),
+  ]);
+
+  const publishedMuseumIds = new Set(
+    publishedMuseums.filter((m) => m.status === 'published').map((m) => m.id)
+  );
+
+  const cartMuseumById = new Map(cartRows.map((c) => [c.id, c.museumId]));
+  const visibleProductIds = Array.from(
+    new Set(
+      itemRows
+        .filter((item) => publishedMuseumIds.has(cartMuseumById.get(item.cartId) ?? ''))
+        .map((i) => i.productId)
+    )
+  );
+
   const products =
-    productIds.length > 0
+    visibleProductIds.length > 0
       ? await db
           .select({
             id: souvenirProducts.id,
+            museumId: souvenirProducts.museumId,
             name: souvenirProducts.name,
             price: souvenirProducts.price,
             currency: souvenirProducts.currency,
@@ -70,16 +93,32 @@ export async function getUserActiveCarts(
             status: souvenirProducts.status,
           })
           .from(souvenirProducts)
-          .where(inArray(souvenirProducts.id, productIds))
+          .where(
+            and(
+              inArray(souvenirProducts.id, visibleProductIds),
+              eq(souvenirProducts.status, 'published')
+            )
+          )
       : [];
 
-  const productMap = new Map(products.map((p) => [p.id, p]));
+  const productMap = new Map(
+    products
+      .filter(
+        (p) => p.status === 'published' && publishedMuseumIds.has(p.museumId)
+      )
+      .map((p) => [p.id, p])
+  );
 
   return cartRows.map((cart) => {
+    const isMuseumPublished = publishedMuseumIds.has(cart.museumId);
     const items = itemRows
       .filter((item) => item.cartId === cart.id)
       .map((item) => {
-        const prod = productMap.get(item.productId);
+        const prod = isMuseumPublished
+          ? productMap.get(item.productId)
+          : undefined;
+        const visibleProduct =
+          prod && prod.museumId === cart.museumId ? prod : undefined;
         return {
           id: item.id,
           cart_id: item.cartId,
@@ -87,14 +126,14 @@ export async function getUserActiveCarts(
           quantity: item.quantity,
           created_at: item.createdAt,
           updated_at: item.updatedAt,
-          product: prod
+          product: visibleProduct
             ? {
-                id: prod.id,
-                name: prod.name,
-                price: prod.price,
-                currency: prod.currency,
-                stock_quantity: prod.stockQuantity,
-                status: prod.status,
+                id: visibleProduct.id,
+                name: visibleProduct.name,
+                price: visibleProduct.price,
+                currency: visibleProduct.currency,
+                stock_quantity: visibleProduct.stockQuantity,
+                status: visibleProduct.status,
               }
             : undefined,
         };

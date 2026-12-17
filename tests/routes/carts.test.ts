@@ -107,6 +107,8 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     if (tableName === 'museums') {
       let list = Array.from(mockState.museums.values());
       if (filters.eq.id) list = list.filter((m) => m.id === filters.eq.id);
+      if (filters.in.id) list = list.filter((m) => filters.in.id.includes(m.id));
+      if (filters.eq.status) list = list.filter((m) => m.status === filters.eq.status);
       return list;
     }
 
@@ -114,6 +116,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
       let list = Array.from(mockState.products.values());
       if (filters.eq.id) list = list.filter((p) => p.id === filters.eq.id);
       if (filters.in.id) list = list.filter((p) => filters.in.id.includes(p.id));
+      if (filters.eq.status) list = list.filter((p) => p.status === filters.eq.status);
       return list;
     }
 
@@ -447,6 +450,90 @@ describe('Carts API (Phase 3)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.data).toEqual([]);
+    });
+
+    it('omits product summary when product or its museum becomes draft/archived', async () => {
+      const draftProductId = '44444444-4444-4444-8444-444444444444';
+      const draftMuseumId = '55555555-5555-4555-8555-555555555555';
+      const archivedMuseumProductId = '66666666-6666-4666-8666-666666666666';
+
+      mockState.museums.set(draftMuseumId, {
+        id: draftMuseumId,
+        name: 'Draft Museum',
+        status: 'draft',
+      });
+      mockState.products.set(draftProductId, {
+        id: draftProductId,
+        museumId: validMuseumId,
+        name: 'Hidden Draft Product',
+        price: '120000.00',
+        currency: 'VND',
+        stockQuantity: 9,
+        status: 'draft',
+      });
+      mockState.products.set(archivedMuseumProductId, {
+        id: archivedMuseumProductId,
+        museumId: draftMuseumId,
+        name: 'Product In Draft Museum',
+        price: '90000.00',
+        currency: 'VND',
+        stockQuantity: 4,
+        status: 'published',
+      });
+
+      mockState.carts.set('cart-pub-museum', {
+        id: 'cart-pub-museum',
+        userId: validUserId,
+        museumId: validMuseumId,
+        status: 'active',
+        createdAt: new Date('2026-01-02T00:00:00Z'),
+        updatedAt: new Date('2026-01-02T00:00:00Z'),
+      });
+      mockState.carts.set('cart-draft-museum', {
+        id: 'cart-draft-museum',
+        userId: validUserId,
+        museumId: draftMuseumId,
+        status: 'active',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T00:00:00Z'),
+      });
+      mockState.cartItems.set('ci-pub', {
+        id: 'ci-pub',
+        cartId: 'cart-pub-museum',
+        productId: validProductId,
+        quantity: 1,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      mockState.cartItems.set('ci-draft-prod', {
+        id: 'ci-draft-prod',
+        cartId: 'cart-pub-museum',
+        productId: draftProductId,
+        quantity: 2,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      mockState.cartItems.set('ci-draft-museum', {
+        id: 'ci-draft-museum',
+        cartId: 'cart-draft-museum',
+        productId: archivedMuseumProductId,
+        quantity: 1,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const res = await request(app)
+        .get('/api/v1/carts')
+        .set('Authorization', `Bearer ${validToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(2);
+      const pubCart = res.body.data.find((c: any) => c.id === 'cart-pub-museum');
+      const draftCart = res.body.data.find((c: any) => c.id === 'cart-draft-museum');
+
+      expect(pubCart.items.find((i: any) => i.id === 'ci-pub').product.name).toBe('Book');
+      expect(pubCart.items.find((i: any) => i.id === 'ci-draft-prod').product).toBeUndefined();
+      expect(draftCart.items.find((i: any) => i.id === 'ci-draft-museum').product).toBeUndefined();
     });
   });
 
