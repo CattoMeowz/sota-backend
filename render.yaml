@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: sota-backend
+    runtime: node
+    branch: main
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: '24'
+      - key: CORS_ORIGIN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: SUPABASE_MUSEUM_MEDIA_BUCKET
+        value: museum-media
+      - key: SUPABASE_SOUVENIR_MEDIA_BUCKET
+        value: souvenir-media
+      - key: VNPAY_SANDBOX_TMN_CODE
+        sync: false
+      - key: VNPAY_SANDBOX_HASH_SECRET
+        sync: false
+      - key: VNPAY_SANDBOX_RETURN_URL
+        sync: false
