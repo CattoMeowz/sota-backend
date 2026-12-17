@@ -7,9 +7,12 @@ import {
   grantRole,
   initIntegrationContext,
   resetTestDatabase,
+  seedArtifact,
   seedAuthUser,
+  seedMediaAsset,
   seedMuseum,
   seedProduct,
+  seedPublicUser,
   seedTicketType,
   teardownIntegrationContext,
   type IntegrationContext,
@@ -618,6 +621,296 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
       expect(await ctx.db.select().from(ctx.schema.shopOrders)).toHaveLength(1);
       expect(await ctx.db.select().from(ctx.schema.shopOrderItems)).toHaveLength(1);
       expect(await ctx.db.select().from(ctx.schema.shopInvoices)).toHaveLength(1);
+    });
+  });
+
+  describe('Group 4: Partial unique indexes & media snake_case projection', () => {
+    it('enforces single active cart per user+museum while allowing new cart after abandon', async () => {
+      const buyer = await seedAuthUser({ email: 'cart-uniq@test.local' });
+      const museum = await seedMuseum({ status: 'published' });
+
+      const first = await request(ctx.app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ museum_id: museum.id });
+      expect(first.status).toBe(201);
+
+      const dup = await request(ctx.app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ museum_id: museum.id });
+      expect(dup.status).toBe(409);
+      expect(dup.body.error.code).toBe('active_cart_exists');
+
+      // Direct DB insert also hits partial unique index carts_active_user_museum_uidx (23505)
+      let dbErrCode: string | undefined;
+      try {
+        await ctx.db.insert(ctx.schema.carts).values({
+          userId: buyer.id,
+          museumId: museum.id,
+          status: 'active',
+        });
+      } catch (err: unknown) {
+        const pgErr = err as { code?: string; cause?: { code?: string } };
+        dbErrCode = pgErr.code ?? pgErr.cause?.code;
+      }
+      expect(dbErrCode).toBe('23505');
+
+      const abandon = await request(ctx.app)
+        .patch(`/api/v1/carts/${first.body.data.id}`)
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ status: 'abandoned' });
+      expect(abandon.status).toBe(200);
+
+      const afterAbandon = await request(ctx.app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${buyer.token}`)
+        .send({ museum_id: museum.id });
+      expect(afterAbandon.status).toBe(201);
+    });
+
+    it('enforces single primary media per entity and returns snake_case fields from Postgres', async () => {
+      const admin = await seedAuthUser({ email: 'media-admin@test.local' });
+      const museum = await seedMuseum({ status: 'published' });
+      await assignMuseumAdmin(museum.id, admin.id, 'active');
+      const artifact = await seedArtifact(museum.id, { status: 'published' });
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+
+      const upload1 = await request(ctx.app)
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${admin.token}`)
+        .field('museum_id', museum.id)
+        .field('entity_type', 'artifact')
+        .field('entity_id', artifact.id)
+        .field('media_type', 'image')
+        .field('is_primary', 'true')
+        .attach('file', pngBytes, { filename: 'first.png', contentType: 'image/png' });
+      expect(upload1.status).toBe(201);
+      expect(upload1.body.data).toMatchObject({
+        museum_id: museum.id,
+        entity_type: 'artifact',
+        entity_id: artifact.id,
+        is_primary: true,
+      });
+      expect(upload1.body.data.storage_path).toEqual(expect.any(String));
+      expect(upload1.body.data.storagePath).toBeUndefined();
+
+      const upload2 = await request(ctx.app)
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${admin.token}`)
+        .field('museum_id', museum.id)
+        .field('entity_type', 'artifact')
+        .field('entity_id', artifact.id)
+        .field('media_type', 'image')
+        .field('is_primary', 'true')
+        .attach('file', pngBytes, { filename: 'second.png', contentType: 'image/png' });
+      expect(upload2.status).toBe(201);
+      expect(upload2.body.data.is_primary).toBe(true);
+
+      const upload3 = await request(ctx.app)
+        .post('/api/v1/admin/media')
+        .set('Authorization', `Bearer ${admin.token}`)
+        .field('museum_id', museum.id)
+        .field('entity_type', 'artifact')
+        .field('entity_id', artifact.id)
+        .field('media_type', 'image')
+        .field('is_primary', 'false')
+        .attach('file', pngBytes, { filename: 'third.png', contentType: 'image/png' });
+      expect(upload3.status).toBe(201);
+      expect(upload3.body.data.is_primary).toBe(false);
+
+      const promote3 = await request(ctx.app)
+        .patch(`/api/v1/admin/media/${upload3.body.data.id}`)
+        .set('Authorization', `Bearer ${admin.token}`)
+        .send({ is_primary: true });
+      expect(promote3.status).toBe(200);
+      expect(promote3.body.data.is_primary).toBe(true);
+      expect(promote3.body.data.storage_path).toEqual(expect.any(String));
+      expect(promote3.body.data.storagePath).toBeUndefined();
+
+      const dbAssets = await ctx.db
+        .select()
+        .from(ctx.schema.mediaAssets)
+        .where(eq(ctx.schema.mediaAssets.entityId, artifact.id));
+      const primaries = dbAssets.filter((a) => a.isPrimary);
+      expect(primaries).toHaveLength(1);
+      expect(primaries[0].id).toBe(upload3.body.data.id);
+
+      // Direct DB insert of a second is_primary=true violates media_assets_primary_entity_uidx (23505)
+      let dupPrimaryCode: string | undefined;
+      try {
+        await seedMediaAsset(museum.id, 'artifact', artifact.id, { isPrimary: true });
+      } catch (err: unknown) {
+        const pgErr = err as { code?: string; cause?: { code?: string } };
+        dupPrimaryCode = pgErr.code ?? pgErr.cause?.code;
+      }
+      expect(dupPrimaryCode).toBe('23505');
+    });
+  });
+
+  describe('Group 5: Admin museum stats aggregation on real Postgres', () => {
+    it('aggregates paid ticket/shop revenue in VN timezone windows and isolates museums', async () => {
+      const admin = await seedAuthUser({ email: 'stats-admin@test.local' });
+      const buyer = await seedAuthUser({ email: 'stats-buyer@test.local' });
+      await seedPublicUser(buyer.id);
+
+      const museumA = await seedMuseum({ status: 'published' });
+      const museumB = await seedMuseum({ status: 'published' });
+      await assignMuseumAdmin(museumA.id, admin.id, 'active');
+      const ticketA = await seedTicketType(museumA.id, { price: '100000.00' });
+      const ticketB = await seedTicketType(museumB.id, { price: '999000.00' });
+
+      // 2026-12-01 23:59:59.999+07:00 -> 2026-12-01; 2026-12-02 00:00:00+07:00 -> 2026-12-02
+      const [t1, t2, tUnpaid, tOther] = await ctx.db
+        .insert(ctx.schema.ticketOrders)
+        .values([
+          {
+            userId: buyer.id,
+            museumId: museumA.id,
+            visitDate: '2026-12-05',
+            timeSlot: '09:00-11:00',
+            status: 'confirmed',
+            paymentStatus: 'paid',
+            totalAmount: '200000.00',
+            currency: 'VND',
+            createdAt: new Date('2026-12-01T16:59:59.999Z'),
+          },
+          {
+            userId: buyer.id,
+            museumId: museumA.id,
+            visitDate: '2026-12-05',
+            timeSlot: '11:00-13:00',
+            status: 'confirmed',
+            paymentStatus: 'paid',
+            totalAmount: '300000.00',
+            currency: 'VND',
+            createdAt: new Date('2026-12-01T17:00:00.000Z'),
+          },
+          {
+            userId: buyer.id,
+            museumId: museumA.id,
+            visitDate: '2026-12-05',
+            timeSlot: '14:00-16:00',
+            status: 'pending',
+            paymentStatus: 'unpaid',
+            totalAmount: '500000.00',
+            currency: 'VND',
+            createdAt: new Date('2026-12-02T05:00:00.000Z'),
+          },
+          {
+            userId: buyer.id,
+            museumId: museumB.id,
+            visitDate: '2026-12-05',
+            timeSlot: '09:00-11:00',
+            status: 'confirmed',
+            paymentStatus: 'paid',
+            totalAmount: '999000.00',
+            currency: 'VND',
+            createdAt: new Date('2026-12-02T05:00:00.000Z'),
+          },
+        ])
+        .returning();
+
+      await ctx.db.insert(ctx.schema.ticketOrderItems).values([
+        { ticketOrderId: t1.id, ticketTypeId: ticketA.id, quantity: 2, unitPrice: '100000.00' },
+        { ticketOrderId: t2.id, ticketTypeId: ticketA.id, quantity: 3, unitPrice: '100000.00' },
+        { ticketOrderId: tUnpaid.id, ticketTypeId: ticketA.id, quantity: 5, unitPrice: '100000.00' },
+        { ticketOrderId: tOther.id, ticketTypeId: ticketB.id, quantity: 1, unitPrice: '999000.00' },
+      ]);
+
+      await ctx.db.insert(ctx.schema.shopOrders).values([
+        {
+          userId: buyer.id,
+          museumId: museumA.id,
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          subtotal: '120000.00',
+          shippingFee: '30000.00',
+          currency: 'VND',
+          shippingName: 'A',
+          shippingPhone: '0900000001',
+          shippingAddress: 'Addr 1',
+          createdAt: new Date('2026-12-02T16:59:59.999Z'),
+        },
+        {
+          userId: buyer.id,
+          museumId: museumA.id,
+          status: 'shipped',
+          paymentStatus: 'paid',
+          subtotal: '70000.00',
+          shippingFee: '30000.00',
+          currency: 'VND',
+          shippingName: 'B',
+          shippingPhone: '0900000002',
+          shippingAddress: 'Addr 2',
+          createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        },
+        {
+          userId: buyer.id,
+          museumId: museumA.id,
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          subtotal: '200000.00',
+          shippingFee: '30000.00',
+          currency: 'VND',
+          shippingName: 'Outside Window',
+          shippingPhone: '0900000003',
+          shippingAddress: 'Addr 3',
+          createdAt: new Date('2026-12-02T17:00:00.000Z'),
+        },
+        {
+          userId: buyer.id,
+          museumId: museumB.id,
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          subtotal: '300000.00',
+          shippingFee: '30000.00',
+          currency: 'VND',
+          shippingName: 'Other Museum',
+          shippingPhone: '0900000004',
+          shippingAddress: 'Addr 4',
+          createdAt: new Date('2026-12-02T05:00:00.000Z'),
+        },
+      ]);
+
+      const statsRes = await request(ctx.app)
+        .get(`/api/v1/admin/museums/${museumA.id}/stats?from=2026-12-01&to=2026-12-02`)
+        .set('Authorization', `Bearer ${admin.token}`);
+
+      expect(statsRes.status).toBe(200);
+      expect(statsRes.body.data).toMatchObject({
+        museum_id: museumA.id,
+        from: '2026-12-01',
+        to: '2026-12-02',
+        timezone: 'Asia/Ho_Chi_Minh',
+        currency: 'VND',
+        summary: {
+          tickets_sold: 5,
+          ticket_orders_paid: 2,
+          ticket_revenue: '500000.00',
+          shop_orders_paid: 2,
+          shop_revenue: '250000.00',
+          pending_shop_orders: 2,
+        },
+        daily: [
+          {
+            date: '2026-12-01',
+            tickets_sold: 2,
+            ticket_orders: 1,
+            ticket_revenue: '200000.00',
+            shop_orders: 1,
+            shop_revenue: '100000.00',
+          },
+          {
+            date: '2026-12-02',
+            tickets_sold: 3,
+            ticket_orders: 1,
+            ticket_revenue: '300000.00',
+            shop_orders: 1,
+            shop_revenue: '150000.00',
+          },
+        ],
+      });
     });
   });
 });
