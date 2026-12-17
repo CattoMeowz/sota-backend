@@ -6,6 +6,8 @@ import {
   MAX_PAGINATION_LIMIT,
 } from './response';
 
+export const MAX_PG_INT32 = 2_147_483_647;
+
 export const uuidSchema = z.uuid('Invalid UUID format');
 
 export const idParamSchema = z.object({
@@ -35,6 +37,7 @@ export const paginationQuerySchema = z.object({
       .number()
       .int('offset must be an integer')
       .min(0, 'offset must be at least 0')
+      .max(MAX_PG_INT32, `offset must not exceed ${MAX_PG_INT32}`)
   ).default(DEFAULT_PAGINATION_OFFSET),
 });
 
@@ -101,12 +104,14 @@ export const timeSlotSchema = z.enum(TICKET_TIME_SLOTS);
 export const positiveIntSchema = z
   .number()
   .int('Must be an integer')
-  .min(1, 'Must be at least 1');
+  .min(1, 'Must be at least 1')
+  .max(MAX_PG_INT32, `Must not exceed ${MAX_PG_INT32}`);
 
 export const nonNegativeIntSchema = z
   .number()
   .int('Must be an integer')
-  .min(0, 'Must be at least 0');
+  .min(0, 'Must be at least 0')
+  .max(MAX_PG_INT32, `Must not exceed ${MAX_PG_INT32}`);
 
 export const nonNegativeNumberSchema = z
   .number()

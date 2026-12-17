@@ -231,6 +231,14 @@ export async function listAdminMedia(
 
 /** Uploads file to Supabase Storage and creates media_assets row in a safe transaction. */
 export async function createAdminMedia(input: CreateAdminMediaInput) {
+  const allowed = await canManageMuseum(input.userId, input.museumId);
+  if (!allowed) {
+    throw new ForbiddenError(
+      'Museum admin access required',
+      'not_museum_admin'
+    );
+  }
+
   const { detectedMime, extension } = validateMediaFile(
     input.file,
     input.mediaType
@@ -264,14 +272,6 @@ export async function createAdminMedia(input: CreateAdminMediaInput) {
   if (input.museumId !== realMuseumId) {
     throw new ForbiddenError(
       'Entity does not belong to the specified museum',
-      'not_museum_admin'
-    );
-  }
-
-  const allowed = await canManageMuseum(input.userId, realMuseumId);
-  if (!allowed) {
-    throw new ForbiddenError(
-      'Museum admin access required',
       'not_museum_admin'
     );
   }

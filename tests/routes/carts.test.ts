@@ -107,6 +107,8 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     if (tableName === 'museums') {
       let list = Array.from(mockState.museums.values());
       if (filters.eq.id) list = list.filter((m) => m.id === filters.eq.id);
+      if (filters.in.id) list = list.filter((m) => filters.in.id.includes(m.id));
+      if (filters.eq.status) list = list.filter((m) => m.status === filters.eq.status);
       return list;
     }
 
@@ -114,6 +116,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
       let list = Array.from(mockState.products.values());
       if (filters.eq.id) list = list.filter((p) => p.id === filters.eq.id);
       if (filters.in.id) list = list.filter((p) => filters.in.id.includes(p.id));
+      if (filters.eq.status) list = list.filter((p) => p.status === filters.eq.status);
       return list;
     }
 
@@ -448,6 +451,90 @@ describe('Carts API (Phase 3)', () => {
       expect(res.status).toBe(200);
       expect(res.body.data).toEqual([]);
     });
+
+    it('omits product summary when product or its museum becomes draft/archived', async () => {
+      const draftProductId = '44444444-4444-4444-8444-444444444444';
+      const draftMuseumId = '55555555-5555-4555-8555-555555555555';
+      const archivedMuseumProductId = '66666666-6666-4666-8666-666666666666';
+
+      mockState.museums.set(draftMuseumId, {
+        id: draftMuseumId,
+        name: 'Draft Museum',
+        status: 'draft',
+      });
+      mockState.products.set(draftProductId, {
+        id: draftProductId,
+        museumId: validMuseumId,
+        name: 'Hidden Draft Product',
+        price: '120000.00',
+        currency: 'VND',
+        stockQuantity: 9,
+        status: 'draft',
+      });
+      mockState.products.set(archivedMuseumProductId, {
+        id: archivedMuseumProductId,
+        museumId: draftMuseumId,
+        name: 'Product In Draft Museum',
+        price: '90000.00',
+        currency: 'VND',
+        stockQuantity: 4,
+        status: 'published',
+      });
+
+      mockState.carts.set('cart-pub-museum', {
+        id: 'cart-pub-museum',
+        userId: validUserId,
+        museumId: validMuseumId,
+        status: 'active',
+        createdAt: new Date('2026-01-02T00:00:00Z'),
+        updatedAt: new Date('2026-01-02T00:00:00Z'),
+      });
+      mockState.carts.set('cart-draft-museum', {
+        id: 'cart-draft-museum',
+        userId: validUserId,
+        museumId: draftMuseumId,
+        status: 'active',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T00:00:00Z'),
+      });
+      mockState.cartItems.set('ci-pub', {
+        id: 'ci-pub',
+        cartId: 'cart-pub-museum',
+        productId: validProductId,
+        quantity: 1,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      mockState.cartItems.set('ci-draft-prod', {
+        id: 'ci-draft-prod',
+        cartId: 'cart-pub-museum',
+        productId: draftProductId,
+        quantity: 2,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      mockState.cartItems.set('ci-draft-museum', {
+        id: 'ci-draft-museum',
+        cartId: 'cart-draft-museum',
+        productId: archivedMuseumProductId,
+        quantity: 1,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const res = await request(app)
+        .get('/api/v1/carts')
+        .set('Authorization', `Bearer ${validToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(2);
+      const pubCart = res.body.data.find((c: any) => c.id === 'cart-pub-museum');
+      const draftCart = res.body.data.find((c: any) => c.id === 'cart-draft-museum');
+
+      expect(pubCart.items.find((i: any) => i.id === 'ci-pub').product.name).toBe('Book');
+      expect(pubCart.items.find((i: any) => i.id === 'ci-draft-prod').product).toBeUndefined();
+      expect(draftCart.items.find((i: any) => i.id === 'ci-draft-museum').product).toBeUndefined();
+    });
   });
 
   describe('POST /api/v1/carts', () => {
@@ -471,6 +558,21 @@ describe('Carts API (Phase 3)', () => {
         .post('/api/v1/carts')
         .set('Authorization', `Bearer ${validToken}`)
         .send({ museum_id: '99999999-9999-4999-8999-999999999999' });
+      expect(res.status).toBe(404);
+    });
+
+    it('returns 404 when museum is not published', async () => {
+      const draftMuseumId = '33333333-3333-4333-8333-333333333333';
+      mockState.museums.set(draftMuseumId, {
+        id: draftMuseumId,
+        name: 'Draft Museum',
+        status: 'draft',
+      });
+
+      const res = await request(app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ museum_id: draftMuseumId });
       expect(res.status).toBe(404);
     });
 
@@ -651,6 +753,58 @@ describe('Carts API (Phase 3)', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('product_museum_mismatch');
+    });
+
+    it('returns 404 when product is published inside a draft museum instead of product_museum_mismatch', async () => {
+      const draftMuseumId = '77777777-7777-4777-8777-777777777777';
+      const hiddenProductId = '88888888-8888-4888-8888-888888888888';
+      mockState.museums.set(draftMuseumId, {
+        id: draftMuseumId,
+        name: 'Hidden Draft Museum',
+        status: 'draft',
+      });
+      mockState.products.set(hiddenProductId, {
+        id: hiddenProductId,
+        museumId: draftMuseumId,
+        name: 'Published In Draft Museum',
+        price: '20000.00',
+        currency: 'VND',
+        stockQuantity: 4,
+        status: 'published',
+      });
+
+      const res = await request(app)
+        .post(`/api/v1/carts/${cartId}/items`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ product_id: hiddenProductId, quantity: 1 });
+
+      expect(res.status).toBe(404);
+    });
+
+    it('returns 404 when product is not published and 400 when quantity exceeds int32 max', async () => {
+      const draftProductId = '44444444-4444-4444-8444-444444444444';
+      mockState.products.set(draftProductId, {
+        id: draftProductId,
+        museumId: validMuseumId,
+        name: 'Secret Draft Item',
+        price: '10000.00',
+        currency: 'VND',
+        stockQuantity: 3,
+        status: 'draft',
+      });
+
+      const draftRes = await request(app)
+        .post(`/api/v1/carts/${cartId}/items`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ product_id: draftProductId, quantity: 1 });
+      expect(draftRes.status).toBe(404);
+
+      const overflowRes = await request(app)
+        .post(`/api/v1/carts/${cartId}/items`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ product_id: validProductId, quantity: 2_147_483_648 });
+      expect(overflowRes.status).toBe(400);
+      expect(overflowRes.body.error.code).toBe('validation_error');
     });
 
     it('adds item to cart successfully', async () => {
