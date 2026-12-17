@@ -761,7 +761,7 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
       const ticketB = await seedTicketType(museumB.id, { price: '999000.00' });
 
       // 2026-12-01 23:59:59.999+07:00 -> 2026-12-01; 2026-12-02 00:00:00+07:00 -> 2026-12-02
-      const [t1, t2, tUnpaid, tOther] = await ctx.db
+      const insertedTickets = await ctx.db
         .insert(ctx.schema.ticketOrders)
         .values([
           {
@@ -809,13 +809,19 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
             createdAt: new Date('2026-12-02T05:00:00.000Z'),
           },
         ])
-        .returning();
+        .returning({
+          id: ctx.schema.ticketOrders.id,
+          totalAmount: ctx.schema.ticketOrders.totalAmount,
+        });
+
+      const orderIdFor = (amount: string) =>
+        insertedTickets.find((row) => row.totalAmount === amount)!.id;
 
       await ctx.db.insert(ctx.schema.ticketOrderItems).values([
-        { ticketOrderId: t1.id, ticketTypeId: ticketA.id, quantity: 2, unitPrice: '100000.00' },
-        { ticketOrderId: t2.id, ticketTypeId: ticketA.id, quantity: 3, unitPrice: '100000.00' },
-        { ticketOrderId: tUnpaid.id, ticketTypeId: ticketA.id, quantity: 5, unitPrice: '100000.00' },
-        { ticketOrderId: tOther.id, ticketTypeId: ticketB.id, quantity: 1, unitPrice: '999000.00' },
+        { ticketOrderId: orderIdFor('200000.00'), ticketTypeId: ticketA.id, quantity: 2, unitPrice: '100000.00' },
+        { ticketOrderId: orderIdFor('300000.00'), ticketTypeId: ticketA.id, quantity: 3, unitPrice: '100000.00' },
+        { ticketOrderId: orderIdFor('500000.00'), ticketTypeId: ticketA.id, quantity: 5, unitPrice: '100000.00' },
+        { ticketOrderId: orderIdFor('999000.00'), ticketTypeId: ticketB.id, quantity: 1, unitPrice: '999000.00' },
       ]);
 
       await ctx.db.insert(ctx.schema.shopOrders).values([
