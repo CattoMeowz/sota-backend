@@ -99,7 +99,7 @@ Admin reads include `draft` and `archived` rows for managed museums:
 | GET | `/api/v1/admin/museums/:museumId/ticket-types` | admin | Including unavailable types |
 | POST | `/api/v1/admin/museums/:museumId/ticket-types` | admin | `{name, description?, price, is_available?}` |
 | PATCH | `/api/v1/admin/ticket-types/:id` | admin | Including `price`, `is_available` |
-| GET | `/api/v1/admin/media` | admin | Query: `museum_id` (required), `entity_type?`, `entity_id?`, `limit`, `offset`; ordered by `sort_order` asc, `created_at` desc, `id` asc |
+| GET | `/api/v1/admin/media` | admin | Query: `museum_id` (required), `entity_type?`, `entity_id?`, `limit`, `offset`. Each row includes a nullable `entity_name`, including draft and archived targets. Ordered by `sort_order` asc, `created_at` desc, `id` asc. |
 | POST | `/api/v1/admin/media` | admin | `multipart/form-data`: `file` + `{museum_id, entity_type, entity_id, media_type, sort_order?, is_primary?}` |
 | PATCH | `/api/v1/admin/media/:id` | admin | `{sort_order?, is_primary?}` |
 | DELETE | `/api/v1/admin/media/:id` | admin | Deletes `media_assets` row + best-effort Storage object deletion |
@@ -171,9 +171,25 @@ Buckets `museum-media` and `souvenir-media` are public. Object keys follow `{mus
 
 | Method | Path | Who | Notes |
 |---|---|---|---|
-| GET | `/api/v1/admin/museums/:museumId/stats` | admin | Query: `from?`, `to?` (`YYYY-MM-DD`, defaults to last 30 days in `Asia/Ho_Chi_Minh`). Aggregates `payment_status = 'paid'` ticket & shop revenue (`VND`), counts `pending_shop_orders` (`status = 'confirmed'`), and returns `{ museum_id, from, to, timezone, currency, summary, daily }`. |
+| GET | `/api/v1/admin/museums/:museumId/stats` | admin | Overview totals and time series. A single-day range includes 24 hourly ticket buckets. |
+| GET | `/api/v1/admin/museums/:museumId/stats/report` | admin | Detailed report with `kind=ticket\|shop` (default `ticket`), daily totals, and paginated rows. |
 
-`GET /api/v1/admin/museums/:museumId/stats` error codes: `validation_error`, `not_found`, `not_museum_admin`, `invalid_date_range`.
+Both routes use inclusive `from` and `to` dates (`YYYY-MM-DD`) in `Asia/Ho_Chi_Minh`. `to` defaults to today and `from` defaults to 29 days before `to`. Authentication and museum permissions follow §5.
+
+### Overview
+
+`/stats` returns `{data: {museum_id, from, to, timezone, currency, summary, daily, hourly?}}`. Revenue and sold tickets are grouped by order creation time for paid orders, including paid tickets later cancelled. `pending_shop_orders` counts current `confirmed` orders independently of the date range. For `from = to`, `hourly` contains 24 entries with `hour` (0–23), `tickets_sold`, and `ticket_revenue`, including zeroes for empty hours. For example, Overview for December 17 requests `/stats?from=2026-12-17&to=2026-12-17`.
+
+### Detailed report
+
+`/stats/report` returns `{data: {kind, from, to, timezone, limit, offset, total, revenue, daily, rows, ...}}`. `limit` defaults to 24 (max 100) and `offset` defaults to 0. Pagination applies only to `rows`. `revenue` and the daily `{date, revenue}` series (dates with matching paid orders, ordered ascending) cover the full range. Monetary amounts are decimal strings in VND (`"0.00"` when empty).
+
+| Kind | Period and totals | Row fields |
+|---|---|---|
+| `ticket` | Paid ticket orders by `created_at`. Includes `tickets_sold` and `by_type: [{id, name, quantity, lines}]`. `total` counts ticket lines. | `id`, `order_id`, `created_at`, `ticket_type_name`, `quantity`, `line_total` |
+| `shop` | Paid, completed shop orders by `completed_at`. Revenue sums `subtotal`. `total` counts orders and `missing_delivery_date` counts paid, completed orders without a completion timestamp across the museum. | `id`, `completed_at`, `subtotal`, `shipping_fee` |
+
+Both routes may return `validation_error`, `invalid_date_range` (400), `not_museum_admin` (403), or `not_found` (404). An unauthenticated request returns 401.
 
 ## 11. Not provided
 

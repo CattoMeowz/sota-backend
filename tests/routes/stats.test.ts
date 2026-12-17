@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTableName } from 'drizzle-orm';
 import { createApp } from '../../src/app';
 
+import { getDateInVN } from '../../src/lib/timezone';
+import { parseMoneyToMinorUnits } from '../../src/lib/money';
+
 interface UserProfile {
   id: string;
   displayName: string | null;
@@ -21,6 +24,11 @@ interface MuseumRecord {
   status: 'draft' | 'published' | 'archived';
 }
 
+interface TicketTypeRecord {
+  id: string;
+  name: string;
+}
+
 interface OrderBaseRecord {
   id: string;
   museumId: string;
@@ -32,11 +40,16 @@ interface OrderBaseRecord {
 interface TicketOrderItemRecord {
   id: string;
   ticketOrderId: string;
+  ticketTypeId?: string;
   quantity: number;
+  lineTotal?: string;
 }
 
 interface ShopOrderRecord extends OrderBaseRecord {
-  status: 'confirmed' | 'cancelled';
+  status: 'pending' | 'confirmed' | 'shipped' | 'completed' | 'cancelled';
+  subtotal?: string;
+  shippingFee?: string;
+  completedAt?: Date | null;
 }
 
 const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
@@ -47,6 +60,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     userRoles: new Map<string, Set<string>>(),
     memberships: [] as MembershipRecord[],
     museums: new Map<string, MuseumRecord>(),
+    ticketTypes: new Map<string, TicketTypeRecord>(),
     ticketOrders: [] as OrderBaseRecord[],
     ticketOrderItems: [] as TicketOrderItemRecord[],
     shopOrders: [] as ShopOrderRecord[],
@@ -58,11 +72,12 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     in: Record<string, unknown[]>;
     gte: Record<string, unknown>;
     lt: Record<string, unknown>;
+    isNull: Set<string>;
   }
 
   function extractFilters(
     node: unknown,
-    out: FilterConditions = { eq: {}, in: {}, gte: {}, lt: {} }
+    out: FilterConditions = { eq: {}, in: {}, gte: {}, lt: {}, isNull: new Set() }
   ): FilterConditions {
     const chunks = (node as { queryChunks?: unknown[] } | null)?.queryChunks;
     if (!Array.isArray(chunks)) return out;
@@ -81,8 +96,13 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
       } else if (Array.isArray(candidate.value)) {
         const text = candidate.value
           .filter((v: unknown) => typeof v === 'string')
-          .join('');
-        if (text.includes('>=')) op = 'gte';
+          .join('')
+          .toLowerCase();
+        if (text.includes('is null') && currentCol) {
+          out.isNull.add(currentCol);
+          currentCol = null;
+          op = null;
+        } else if (text.includes('>=')) op = 'gte';
         else if (text.includes('<')) op = 'lt';
         else if (text.includes('=')) op = 'eq';
         else if (text.includes('in')) op = 'in';
@@ -99,6 +119,20 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
       }
     }
     return out;
+  }
+
+  function formatMinorUnits(minorUnits: bigint): string {
+    const intPart = (minorUnits / 100n).toString();
+    const decPart = (minorUnits % 100n).toString().padStart(2, '0');
+    return `${intPart}.${decPart}`;
+  }
+
+  function sumMoney(values: string[]): string {
+    let total = 0n;
+    for (const v of values) {
+      total += parseMoneyToMinorUnits(v);
+    }
+    return formatMinorUnits(total);
   }
 
   function toMillis(value: unknown): number | null {
@@ -126,6 +160,31 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
       if (ltMs !== null && o.createdAt.getTime() >= ltMs) return false;
       return true;
     });
+  }
+
+  function filterShopOrders(
+    rows: ShopOrderRecord[],
+    filters: FilterConditions
+  ): ShopOrderRecord[] {
+    let list = filterOrders(rows, filters);
+    if (filters.eq.status) {
+      list = list.filter((o) => o.status === filters.eq.status);
+    }
+    if (filters.isNull.has('completed_at') || filters.isNull.has('completedAt')) {
+      list = list.filter((o) => o.completedAt == null);
+    }
+    const compGteMs = toMillis(filters.gte.completed_at ?? filters.gte.completedAt);
+    const compLtMs = toMillis(filters.lt.completed_at ?? filters.lt.completedAt);
+    if (compGteMs !== null || compLtMs !== null) {
+      list = list.filter((o) => {
+        if (!o.completedAt) return false;
+        const ms = o.completedAt.getTime();
+        if (compGteMs !== null && ms < compGteMs) return false;
+        if (compLtMs !== null && ms >= compLtMs) return false;
+        return true;
+      });
+    }
+    return list;
   }
 
   const handleSelectRows = (table: any, cond: any, fields?: any) => {
@@ -176,12 +235,26 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     }
 
     if (tableName === 'ticket_orders') {
+      const list = filterOrders(mockState.ticketOrders, filters);
+      if (fields && typeof fields === 'object' && 'revenue' in fields) {
+        if ('date' in fields) {
+          const byDate = new Map<string, bigint>();
+          for (const o of list) {
+            const d = getDateInVN(o.createdAt);
+            byDate.set(d, (byDate.get(d) ?? 0n) + parseMoneyToMinorUnits(o.totalAmount));
+          }
+          return Array.from(byDate.entries())
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([date, minor]) => ({ date, revenue: formatMinorUnits(minor) }));
+        }
+        return [{ revenue: sumMoney(list.map((o) => o.totalAmount)) }];
+      }
       mockState.capturedDateBounds.push({
         table: 'ticket_orders',
         gte: filters.gte.created_at ?? filters.gte.createdAt,
         lt: filters.lt.created_at ?? filters.lt.createdAt,
       });
-      return filterOrders(mockState.ticketOrders, filters).map((o) => ({
+      return list.map((o) => ({
         id: o.id,
         totalAmount: o.totalAmount,
         createdAt: o.createdAt,
@@ -189,6 +262,48 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     }
 
     if (tableName === 'ticket_order_items') {
+      if (fields && typeof fields === 'object' && ('lines' in fields || 'order_id' in fields)) {
+        const matchingOrders = new Map(
+          filterOrders(mockState.ticketOrders, filters).map((o) => [o.id, o])
+        );
+        const joined = mockState.ticketOrderItems
+          .filter((i) => matchingOrders.has(i.ticketOrderId))
+          .map((i) => {
+            const order = matchingOrders.get(i.ticketOrderId)!;
+            const tt = i.ticketTypeId ? mockState.ticketTypes.get(i.ticketTypeId) : undefined;
+            return { item: i, order, tt };
+          })
+          .filter((x): x is { item: TicketOrderItemRecord; order: OrderBaseRecord; tt: TicketTypeRecord } => Boolean(x.tt));
+
+        if ('lines' in fields) {
+          const grouped = new Map<string, { id: string; name: string; quantity: number; lines: number }>();
+          for (const { item, tt } of joined) {
+            const entry = grouped.get(tt.id) ?? { id: tt.id, name: tt.name, quantity: 0, lines: 0 };
+            entry.quantity += item.quantity;
+            entry.lines += 1;
+            grouped.set(tt.id, entry);
+          }
+          return Array.from(grouped.values()).sort(
+            (a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name) || a.id.localeCompare(b.id)
+          );
+        }
+
+        return joined
+          .sort(
+            (a, b) =>
+              b.order.createdAt.getTime() - a.order.createdAt.getTime() ||
+              b.item.id.localeCompare(a.item.id)
+          )
+          .map(({ item, order, tt }) => ({
+            id: item.id,
+            order_id: order.id,
+            created_at: order.createdAt,
+            ticket_type_name: tt.name,
+            quantity: item.quantity,
+            line_total: item.lineTotal ?? '0.00',
+          }));
+      }
+
       const inIds = filters.in.ticket_order_id ?? filters.in.ticketOrderId;
       const list = Array.isArray(inIds)
         ? mockState.ticketOrderItems.filter((i) => inIds.includes(i.ticketOrderId))
@@ -200,9 +315,34 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     }
 
     if (tableName === 'shop_orders') {
-      let list = filterOrders(mockState.shopOrders, filters);
-      if (filters.eq.status) {
-        list = list.filter((o) => o.status === filters.eq.status);
+      const list = filterShopOrders(mockState.shopOrders, filters);
+      if (fields && typeof fields === 'object' && 'revenue' in fields && 'total' in fields) {
+        return [{ total: list.length, revenue: sumMoney(list.map((o) => o.subtotal ?? o.totalAmount)) }];
+      }
+      if (fields && typeof fields === 'object' && 'date' in fields && 'revenue' in fields) {
+        const byDate = new Map<string, bigint>();
+        for (const o of list) {
+          if (!o.completedAt) continue;
+          const d = getDateInVN(o.completedAt);
+          byDate.set(d, (byDate.get(d) ?? 0n) + parseMoneyToMinorUnits(o.subtotal ?? o.totalAmount));
+        }
+        return Array.from(byDate.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([date, minor]) => ({ date, revenue: formatMinorUnits(minor) }));
+      }
+      if (fields && typeof fields === 'object' && 'completed_at' in fields) {
+        return [...list]
+          .sort(
+            (a, b) =>
+              (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0) ||
+              b.id.localeCompare(a.id)
+          )
+          .map((o) => ({
+            id: o.id,
+            completed_at: o.completedAt ?? null,
+            subtotal: o.subtotal ?? o.totalAmount,
+            shipping_fee: o.shippingFee ?? '0.00',
+          }));
       }
       if (fields && typeof fields === 'object' && 'total' in fields) {
         return [{ total: list.length }];
@@ -224,15 +364,27 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
 
   const createQueryChain = (table: any, cond?: any, fields?: any) => {
     let currentLimit = Infinity;
+    let currentOffset = 0;
     const chain: any = {
+      innerJoin: vi.fn(() => chain),
       where: vi.fn((newCond: any) => createQueryChain(table, newCond, fields)),
+      groupBy: vi.fn(() => chain),
+      orderBy: vi.fn(() => chain),
       limit: vi.fn((n: number) => {
         currentLimit = n;
         return chain;
       }),
+      offset: vi.fn((n: number) => {
+        currentOffset = n;
+        return chain;
+      }),
       then: (resolve: any, reject?: any) => {
-        const rows = handleSelectRows(table, cond, fields).slice(0, currentLimit);
-        return Promise.resolve(rows).then(resolve, reject);
+        const allRows = handleSelectRows(table, cond, fields);
+        const sliced =
+          currentLimit === Infinity
+            ? allRows.slice(currentOffset)
+            : allRows.slice(currentOffset, currentOffset + currentLimit);
+        return Promise.resolve(sliced).then(resolve, reject);
       },
     };
     return chain;
@@ -295,6 +447,7 @@ describe('Admin Museum Stats API', () => {
     mockState.userRoles.clear();
     mockState.memberships = [];
     mockState.museums.clear();
+    mockState.ticketTypes.clear();
     mockState.ticketOrders = [];
     mockState.ticketOrderItems = [];
     mockState.shopOrders = [];
@@ -584,6 +737,10 @@ describe('Admin Museum Stats API', () => {
         .set('Authorization', `Bearer ${adminToken}`);
 
       expect(singleDayRes.status).toBe(200);
+      expect(singleDayRes.body.data.hourly).toHaveLength(24);
+      expect(singleDayRes.body.data.hourly[0]).toEqual({ hour: 0, tickets_sold: 1, ticket_revenue: '40000.00' });
+      expect(singleDayRes.body.data.hourly[1]).toEqual({ hour: 1, tickets_sold: 0, ticket_revenue: '0.00' });
+      expect(singleDayRes.body.data.hourly[23]).toEqual({ hour: 23, tickets_sold: 3, ticket_revenue: '120000.00' });
       expect(singleDayRes.body.data.summary).toEqual({
         tickets_sold: 4,
         ticket_orders_paid: 2,
@@ -735,6 +892,268 @@ describe('Admin Museum Stats API', () => {
           ticket_revenue: '9000150000.75',
           shop_orders: 2,
           shop_revenue: '550000.00',
+        },
+      ]);
+    });
+  });
+
+  describe('GET /api/v1/admin/museums/:museumId/stats/report', () => {
+    it('enforces auth, RBAC, and museum existence', async () => {
+      const anon = await request(app).get(
+        `/api/v1/admin/museums/${validMuseumId}/stats/report`
+      );
+      expect(anon.status).toBe(401);
+
+      const normal = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report`)
+        .set('Authorization', `Bearer ${normalToken}`);
+      expect(normal.status).toBe(403);
+      expect(normal.body.error.code).toBe('not_museum_admin');
+
+      const otherAdmin = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report`)
+        .set('Authorization', `Bearer ${otherAdminToken}`);
+      expect(otherAdmin.status).toBe(403);
+      expect(otherAdmin.body.error.code).toBe('not_museum_admin');
+
+      const revoked = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report`)
+        .set('Authorization', `Bearer ${revokedAdminToken}`);
+      expect(revoked.status).toBe(403);
+
+      const missing = await request(app)
+        .get(`/api/v1/admin/museums/${missingMuseumId}/stats/report`)
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      expect(missing.status).toBe(404);
+
+      const superRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report?from=2026-04-01&to=2026-04-01`)
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      expect(superRes.status).toBe(200);
+      expect(superRes.body.data.kind).toBe('ticket');
+    });
+
+    it('validates kind, pagination bounds, and date range', async () => {
+      const badKind = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report?kind=invalid`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(badKind.status).toBe(400);
+      expect(badKind.body.error.code).toBe('validation_error');
+
+      const badLimit = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report?limit=101`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(badLimit.status).toBe(400);
+      expect(badLimit.body.error.code).toBe('validation_error');
+
+      const badOffset = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report?offset=2147483648`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(badOffset.status).toBe(400);
+      expect(badOffset.body.error.code).toBe('validation_error');
+
+      const badRange = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report?from=2026-05-10&to=2026-05-01`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(badRange.status).toBe(400);
+      expect(badRange.body.error.code).toBe('invalid_date_range');
+    });
+
+    it('returns ticket report breakdown, daily totals, pagination, and 0.00 when empty', async () => {
+      const emptyRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report?from=2026-06-01&to=2026-06-02`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(emptyRes.status).toBe(200);
+      expect(emptyRes.body.data).toEqual({
+        kind: 'ticket',
+        from: '2026-06-01',
+        to: '2026-06-02',
+        timezone: 'Asia/Ho_Chi_Minh',
+        limit: 24,
+        offset: 0,
+        total: 0,
+        tickets_sold: 0,
+        revenue: '0.00',
+        daily: [],
+        by_type: [],
+        rows: [],
+      });
+
+      const adultType = { id: 'tt-adult', name: 'Adult' };
+      const childType = { id: 'tt-child', name: 'Child' };
+      mockState.ticketTypes.set(adultType.id, adultType);
+      mockState.ticketTypes.set(childType.id, childType);
+
+      mockState.ticketOrders.push(
+        {
+          id: 'to-1',
+          museumId: validMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '250000.00',
+          createdAt: new Date('2026-06-01T03:00:00.000Z'), // 10:00 VN
+        },
+        {
+          id: 'to-2',
+          museumId: validMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '100000.00',
+          createdAt: new Date('2026-06-01T17:00:00.000Z'), // 2026-06-02 00:00 VN
+        },
+        {
+          id: 'to-unpaid',
+          museumId: validMuseumId,
+          paymentStatus: 'unpaid',
+          totalAmount: '999000.00',
+          createdAt: new Date('2026-06-01T04:00:00.000Z'),
+        },
+        {
+          id: 'to-other',
+          museumId: otherMuseumId,
+          paymentStatus: 'paid',
+          totalAmount: '500000.00',
+          createdAt: new Date('2026-06-01T04:00:00.000Z'),
+        }
+      );
+
+      mockState.ticketOrderItems.push(
+        { id: 'toi-1', ticketOrderId: 'to-1', ticketTypeId: adultType.id, quantity: 2, lineTotal: '200000.00' },
+        { id: 'toi-2', ticketOrderId: 'to-1', ticketTypeId: childType.id, quantity: 1, lineTotal: '50000.00' },
+        { id: 'toi-3', ticketOrderId: 'to-2', ticketTypeId: adultType.id, quantity: 1, lineTotal: '100000.00' },
+        { id: 'toi-unpaid', ticketOrderId: 'to-unpaid', ticketTypeId: adultType.id, quantity: 9, lineTotal: '999000.00' },
+        { id: 'toi-other', ticketOrderId: 'to-other', ticketTypeId: adultType.id, quantity: 5, lineTotal: '500000.00' }
+      );
+
+      const res = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report?kind=ticket&from=2026-06-01&to=2026-06-02&limit=2&offset=1`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({
+        kind: 'ticket',
+        from: '2026-06-01',
+        to: '2026-06-02',
+        timezone: 'Asia/Ho_Chi_Minh',
+        limit: 2,
+        offset: 1,
+        total: 3,
+        tickets_sold: 4,
+        revenue: '350000.00',
+        daily: [
+          { date: '2026-06-01', revenue: '250000.00' },
+          { date: '2026-06-02', revenue: '100000.00' },
+        ],
+        by_type: [
+          { id: 'tt-adult', name: 'Adult', quantity: 3, lines: 2 },
+          { id: 'tt-child', name: 'Child', quantity: 1, lines: 1 },
+        ],
+      });
+      expect(res.body.data.rows).toHaveLength(2);
+      expect(res.body.data.rows.map((r: any) => r.id)).toEqual(['toi-2', 'toi-1']);
+    });
+
+    it('returns delivered shop report by completed_at, counts missing_delivery_date, and returns 0.00 when empty', async () => {
+      const emptyRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report?kind=shop&from=2026-07-01&to=2026-07-02`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(emptyRes.status).toBe(200);
+      expect(emptyRes.body.data).toEqual({
+        kind: 'shop',
+        from: '2026-07-01',
+        to: '2026-07-02',
+        timezone: 'Asia/Ho_Chi_Minh',
+        limit: 24,
+        offset: 0,
+        total: 0,
+        revenue: '0.00',
+        missing_delivery_date: 0,
+        daily: [],
+        rows: [],
+      });
+
+      mockState.shopOrders.push(
+        {
+          id: 'so-1',
+          museumId: validMuseumId,
+          status: 'completed',
+          paymentStatus: 'paid',
+          subtotal: '120000.00',
+          shippingFee: '30000.00',
+          totalAmount: '150000.00',
+          createdAt: new Date('2026-06-28T05:00:00.000Z'),
+          completedAt: new Date('2026-07-01T16:59:59.999Z'), // 2026-07-01 23:59:59 VN
+        },
+        {
+          id: 'so-2',
+          museumId: validMuseumId,
+          status: 'completed',
+          paymentStatus: 'paid',
+          subtotal: '80000.00',
+          shippingFee: '30000.00',
+          totalAmount: '110000.00',
+          createdAt: new Date('2026-06-29T05:00:00.000Z'),
+          completedAt: new Date('2026-07-01T17:00:00.000Z'), // 2026-07-02 00:00:00 VN
+        },
+        {
+          id: 'so-legacy-null',
+          museumId: validMuseumId,
+          status: 'completed',
+          paymentStatus: 'paid',
+          subtotal: '50000.00',
+          shippingFee: '30000.00',
+          totalAmount: '80000.00',
+          createdAt: new Date('2026-05-01T05:00:00.000Z'),
+          completedAt: null,
+        },
+        {
+          id: 'so-shipped-not-completed',
+          museumId: validMuseumId,
+          status: 'shipped',
+          paymentStatus: 'paid',
+          subtotal: '99000.00',
+          shippingFee: '30000.00',
+          totalAmount: '129000.00',
+          createdAt: new Date('2026-07-01T05:00:00.000Z'),
+          completedAt: new Date('2026-07-01T08:00:00.000Z'),
+        },
+        {
+          id: 'so-other-museum',
+          museumId: otherMuseumId,
+          status: 'completed',
+          paymentStatus: 'paid',
+          subtotal: '400000.00',
+          shippingFee: '30000.00',
+          totalAmount: '430000.00',
+          createdAt: new Date('2026-07-01T05:00:00.000Z'),
+          completedAt: new Date('2026-07-01T08:00:00.000Z'),
+        }
+      );
+
+      const res = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/stats/report?kind=shop&from=2026-07-01&to=2026-07-02&limit=1&offset=0`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({
+        kind: 'shop',
+        from: '2026-07-01',
+        to: '2026-07-02',
+        timezone: 'Asia/Ho_Chi_Minh',
+        limit: 1,
+        offset: 0,
+        total: 2,
+        revenue: '200000.00',
+        missing_delivery_date: 1,
+        daily: [
+          { date: '2026-07-01', revenue: '120000.00' },
+          { date: '2026-07-02', revenue: '80000.00' },
+        ],
+      });
+      expect(res.body.data.rows).toEqual([
+        {
+          id: 'so-2',
+          completed_at: '2026-07-01T17:00:00.000Z',
+          subtotal: '80000.00',
+          shipping_fee: '30000.00',
         },
       ]);
     });

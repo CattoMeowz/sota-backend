@@ -45,6 +45,9 @@ export const shopOrders = pgTable(
       t.userId,
       t.createdAt.desc()
     ),
+    index('shop_orders_museum_id_completed_at_idx')
+      .on(t.museumId, t.completedAt.desc())
+      .where(sql`${t.completedAt} is not null`),
     index('shop_orders_museum_id_created_at_idx').on(
       t.museumId,
       t.createdAt.desc()

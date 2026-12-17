@@ -102,6 +102,7 @@ const {
     let hasOrderBy = false;
 
     const builder: any = {
+      leftJoin: vi.fn(() => builder),
       where: vi.fn((clause: any) => {
         whereClause = clause;
         return builder;
@@ -182,6 +183,9 @@ const {
     }
 
     const byColumnName: Record<string, unknown> = {
+      entity_name: (record.entityType === 'artifact'
+        ? mockState.artifacts.get(record.entityId)
+        : mockState.souvenirProducts.get(record.entityId))?.name ?? null,
       id: record.id,
       museum_id: record.museumId,
       entity_type: record.entityType,
@@ -586,6 +590,11 @@ describe('Phase 5.2 — Media Endpoints', () => {
       expect(res.status).toBe(200);
       expect(res.body.pagination).toEqual({ limit: 24, offset: 0, total: 3 });
       expect(res.body.data.map((m: any) => m.id)).toEqual([media3, media2, media1]);
+      expect(res.body.data.map((m: any) => m.entity_name)).toEqual([
+        mockState.souvenirProducts.get(souvenirId)?.name,
+        mockState.artifacts.get(artifactId)?.name,
+        mockState.artifacts.get(artifactId)?.name,
+      ]);
       expect(res.body.data[0]).toMatchObject({
         id: media3,
         museum_id: museumId,

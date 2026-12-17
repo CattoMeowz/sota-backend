@@ -87,7 +87,7 @@ erDiagram
 
 **`cart_items`** — `id`; `cart_id` FK `carts(id)` cascade; `product_id` FK `souvenir_products(id)` restrict; `quantity` `CHECK (quantity > 0)`; timestamps. Unique `(cart_id, product_id)`; Express services require the product to belong to the cart's museum.
 
-**`shop_orders`** — `id`; `user_id` FK `users(id)` restrict; `museum_id` FK `museums(id)` restrict; `status` default `pending`; `payment_status` default `unpaid`; `subtotal` `CHECK (subtotal >= 0)`; `shipping_fee` default 0 `CHECK (shipping_fee >= 0)`; `total_amount` generated always as `(subtotal + shipping_fee)` stored; `currency`; `shipping_name`; `shipping_phone`; `shipping_address`; `shipping_city` (nullable); `completed_at` timestamptz (nullable); timestamps.
+**`shop_orders`** — `id`; `user_id` FK `users(id)` restrict; `museum_id` FK `museums(id)` restrict; `status` default `pending`; `payment_status` default `unpaid`; `subtotal` `CHECK (subtotal >= 0)`; `shipping_fee` default 0 `CHECK (shipping_fee >= 0)`; `total_amount` generated always as `(subtotal + shipping_fee)` stored; `currency`; `shipping_name`; `shipping_phone`; `shipping_address`; `shipping_city` (nullable); `completed_at` timestamptz (nullable, recorded when transitioning to `completed`; legacy orders remain `NULL`); timestamps. Partial index on `(museum_id, completed_at DESC) WHERE completed_at IS NOT NULL` supports delivered-order reporting.
 
 **`shop_order_items`** — `id`; `order_id` FK `shop_orders(id)` cascade; `product_id` FK `souvenir_products(id)` restrict; `product_name` snapshot; `unit_price` `CHECK (unit_price >= 0)`; `quantity` `CHECK (quantity > 0)`; `line_total` generated always as `(unit_price * quantity)` stored; timestamps.
 
@@ -95,7 +95,7 @@ erDiagram
 
 ## 6. Indexes and constraints
 
-- FK indexes: `artifacts(museum_id)`, `souvenir_products(museum_id)`, `ticket_types(museum_id)`, `ticket_orders(user_id, created_at desc)`, `ticket_orders(museum_id, visit_date, time_slot, status)`, `ticket_order_items(ticket_order_id)`, `ticket_order_items(ticket_type_id)`, `cart_items(cart_id)`, `cart_items(product_id)`, `shop_orders(user_id, created_at desc)`, `shop_orders(museum_id, created_at desc)`, `shop_order_items(order_id)`, `shop_order_items(product_id)`, `media_assets(museum_id, entity_type, entity_id, sort_order)`, `museum_admins(user_id, status)`.
+- FK indexes: `artifacts(museum_id)`, `souvenir_products(museum_id)`, `ticket_types(museum_id)`, `ticket_orders(user_id, created_at desc)`, `ticket_orders(museum_id, visit_date, time_slot, status)`, `ticket_order_items(ticket_order_id)`, `ticket_order_items(ticket_type_id)`, `cart_items(cart_id)`, `cart_items(product_id)`, `shop_orders(user_id, created_at desc)`, `shop_orders(museum_id, created_at desc)`, `shop_orders(museum_id, completed_at desc) WHERE completed_at IS NOT NULL`, `shop_order_items(order_id)`, `shop_order_items(product_id)`, `media_assets(museum_id, entity_type, entity_id, sort_order)`, `museum_admins(user_id, status)`.
 - Public catalog: `museums(status, created_at)`, `artifacts(museum_id, status, created_at)`, `souvenir_products(museum_id, status, created_at)`.
 - Partial unique: `carts(user_id, museum_id) WHERE status = 'active'`; `media_assets(entity_type, entity_id) WHERE is_primary`; `artifacts(museum_id, inventory_code) WHERE inventory_code IS NOT NULL`; `souvenir_products(museum_id, sku) WHERE sku IS NOT NULL`; `artifacts(source_system, source_id) WHERE source_system IS NOT NULL AND source_id IS NOT NULL`.
 - `ticket_orders.entry_code` is `UNIQUE`; multiple `NULL`s are allowed.

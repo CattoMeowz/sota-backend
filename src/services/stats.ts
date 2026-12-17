@@ -1,14 +1,16 @@
-import { and, count, eq, gte, inArray, lt } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '../db';
 import {
   museums,
   shopOrders,
   ticketOrderItems,
   ticketOrders,
+  ticketTypes,
 } from '../db/schema';
 import { canManageMuseum } from '../lib/auth';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../lib/errors';
 import { parseMoneyToMinorUnits } from '../lib/money';
+import type { AdminStatsReportQuery } from '../lib/validation';
 import {
   getDateInVN,
   getDefaultStatsDateRangeVN,
@@ -48,6 +50,7 @@ export interface AdminMuseumStatsResult {
   currency: 'VND';
   summary: AdminMuseumStatsSummary;
   daily: AdminMuseumDailyStats[];
+  hourly?: { hour: number; tickets_sold: number; ticket_revenue: string }[];
 }
 
 interface DailyAccumulator {
@@ -57,6 +60,12 @@ interface DailyAccumulator {
   shopOrders: number;
   shopRevenueMinor: bigint;
 }
+
+const vnHourFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: VN_TIMEZONE,
+  hour: '2-digit',
+  hourCycle: 'h23',
+});
 
 function formatMinorUnits(minorUnits: bigint): string {
   const intPart = (minorUnits / 100n).toString();
@@ -79,15 +88,10 @@ function toDateKeyVN(value: Date | string): string {
   return getDateInVN(date);
 }
 
-/**
- * Computes paid ticket/shop revenue, ticket counts, and pending shop order KPI
- * for a museum over an inclusive `Asia/Ho_Chi_Minh` date range.
- */
-export async function getAdminMuseumStats(
+async function requireMuseumStatsAccess(
   userId: string,
-  museumId: string,
-  query: AdminMuseumStatsQuery = {}
-): Promise<AdminMuseumStatsResult> {
+  museumId: string
+) {
   const [museum] = await db
     .select({ id: museums.id })
     .from(museums)
@@ -102,7 +106,9 @@ export async function getAdminMuseumStats(
   if (!allowed) {
     throw new ForbiddenError('Museum admin access required', 'not_museum_admin');
   }
+}
 
+function statsDateRange(query: AdminMuseumStatsQuery) {
   const defaultRange = getDefaultStatsDateRangeVN();
   const to = query.to ?? defaultRange.to;
   const from =
@@ -120,7 +126,17 @@ export async function getAdminMuseumStats(
     );
   }
 
-  const { startUtc, endExclusiveUtc } = getVnDateRangeHalfOpenUtc(from, to);
+  return { from, to, ...getVnDateRangeHalfOpenUtc(from, to) };
+}
+
+/** Overview figures and paid order series by order creation date in Vietnam. */
+export async function getAdminMuseumStats(
+  userId: string,
+  museumId: string,
+  query: AdminMuseumStatsQuery = {}
+): Promise<AdminMuseumStatsResult> {
+  await requireMuseumStatsAccess(userId, museumId);
+  const { from, to, startUtc, endExclusiveUtc } = statsDateRange(query);
 
   const [paidTicketOrders, paidShopOrders, pendingShopCountRows] =
     await Promise.all([
@@ -201,6 +217,9 @@ export async function getAdminMuseumStats(
 
   let totalTicketsSold = 0;
   let totalTicketRevenueMinor = 0n;
+  const hourly = from === to
+    ? Array.from({ length: 24 }, () => ({ tickets: 0, revenue: 0n }))
+    : undefined;
 
   for (const order of paidTicketOrders) {
     const dateKey = toDateKeyVN(order.createdAt);
@@ -211,6 +230,12 @@ export async function getAdminMuseumStats(
     bucket.ticketsSold += orderQty;
     bucket.ticketOrders += 1;
     bucket.ticketRevenueMinor += orderRevenue;
+
+    if (hourly) {
+      const hour = Number(vnHourFormatter.format(new Date(order.createdAt)));
+      hourly[hour].tickets += orderQty;
+      hourly[hour].revenue += orderRevenue;
+    }
 
     totalTicketsSold += orderQty;
     totalTicketRevenueMinor += orderRevenue;
@@ -257,5 +282,110 @@ export async function getAdminMuseumStats(
       pending_shop_orders: pendingShopOrders,
     },
     daily,
+    ...(hourly && {
+      hourly: hourly.map(({ tickets, revenue }, hour) => ({
+        hour,
+        tickets_sold: tickets,
+        ticket_revenue: formatMinorUnits(revenue),
+      })),
+    }),
+  };
+}
+
+export async function getAdminMuseumReport(
+  userId: string,
+  museumId: string,
+  query: AdminStatsReportQuery
+) {
+  await requireMuseumStatsAccess(userId, museumId);
+  const { from, to, startUtc, endExclusiveUtc } = statsDateRange(query);
+  const { kind, limit, offset } = query;
+  const period = { from, to, timezone: VN_TIMEZONE, limit, offset };
+
+  if (kind === 'shop') {
+    const paidDelivered = and(
+      eq(shopOrders.museumId, museumId),
+      eq(shopOrders.paymentStatus, 'paid'),
+      eq(shopOrders.status, 'completed')
+    );
+    const inPeriod = and(
+      paidDelivered,
+      gte(shopOrders.completedAt, startUtc),
+      lt(shopOrders.completedAt, endExclusiveUtc)
+    );
+    const date = sql<string>`to_char(timezone(${VN_TIMEZONE}, ${shopOrders.completedAt}), 'YYYY-MM-DD')`;
+    const [[summary], [legacy], daily, rows] = await Promise.all([
+      db.select({
+        total: count(),
+        revenue: sql<string>`coalesce(sum(${shopOrders.subtotal}), 0::numeric(12, 2))::text`,
+      }).from(shopOrders).where(inPeriod),
+      db.select({ total: count() }).from(shopOrders)
+        .where(and(paidDelivered, isNull(shopOrders.completedAt))),
+      db.select({
+        date,
+        revenue: sql<string>`sum(${shopOrders.subtotal})::text`,
+      }).from(shopOrders).where(inPeriod).groupBy(sql`1`).orderBy(sql`1`),
+      db.select({
+        id: shopOrders.id,
+        completed_at: shopOrders.completedAt,
+        subtotal: shopOrders.subtotal,
+        shipping_fee: shopOrders.shippingFee,
+      }).from(shopOrders).where(inPeriod)
+        .orderBy(desc(shopOrders.completedAt), desc(shopOrders.id))
+        .limit(limit).offset(offset),
+    ]);
+    return {
+      ...period,
+      kind,
+      total: Number(summary?.total ?? 0),
+      revenue: summary?.revenue ?? '0.00',
+      missing_delivery_date: Number(legacy?.total ?? 0),
+      daily,
+      rows,
+    };
+  }
+
+  const paidInPeriod = and(
+    eq(ticketOrders.museumId, museumId),
+    eq(ticketOrders.paymentStatus, 'paid'),
+    gte(ticketOrders.createdAt, startUtc),
+    lt(ticketOrders.createdAt, endExclusiveUtc)
+  );
+  const date = sql<string>`to_char(timezone(${VN_TIMEZONE}, ${ticketOrders.createdAt}), 'YYYY-MM-DD')`;
+  const [[summary], daily, by_type, rows] = await Promise.all([
+    db.select({ revenue: sql<string>`coalesce(sum(${ticketOrders.totalAmount}), 0::numeric(12, 2))::text` })
+      .from(ticketOrders).where(paidInPeriod),
+    db.select({
+      date,
+      revenue: sql<string>`sum(${ticketOrders.totalAmount})::text`,
+    }).from(ticketOrders).where(paidInPeriod).groupBy(sql`1`).orderBy(sql`1`),
+    db.select({
+      id: ticketTypes.id,
+      name: ticketTypes.name,
+      quantity: sql<number>`sum(${ticketOrderItems.quantity})`.mapWith(Number),
+      lines: count(),
+    }).from(ticketOrderItems)
+      .innerJoin(ticketOrders, eq(ticketOrderItems.ticketOrderId, ticketOrders.id))
+      .innerJoin(ticketTypes, eq(ticketOrderItems.ticketTypeId, ticketTypes.id))
+      .where(paidInPeriod).groupBy(ticketTypes.id, ticketTypes.name)
+      .orderBy(desc(sql`sum(${ticketOrderItems.quantity})`), ticketTypes.name, ticketTypes.id),
+    db.select({
+      id: ticketOrderItems.id,
+      order_id: ticketOrders.id,
+      created_at: ticketOrders.createdAt,
+      ticket_type_name: ticketTypes.name,
+      quantity: ticketOrderItems.quantity,
+      line_total: ticketOrderItems.lineTotal,
+    }).from(ticketOrderItems)
+      .innerJoin(ticketOrders, eq(ticketOrderItems.ticketOrderId, ticketOrders.id))
+      .innerJoin(ticketTypes, eq(ticketOrderItems.ticketTypeId, ticketTypes.id))
+      .where(paidInPeriod).orderBy(desc(ticketOrders.createdAt), desc(ticketOrderItems.id))
+      .limit(limit).offset(offset),
+  ]);
+  return {
+    ...period, kind,
+    total: by_type.reduce((total, type) => total + Number(type.lines), 0),
+    tickets_sold: by_type.reduce((total, type) => total + Number(type.quantity), 0),
+    revenue: summary?.revenue ?? '0.00', daily, by_type, rows,
   };
 }
