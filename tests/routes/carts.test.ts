@@ -474,6 +474,21 @@ describe('Carts API (Phase 3)', () => {
       expect(res.status).toBe(404);
     });
 
+    it('returns 404 when museum is not published', async () => {
+      const draftMuseumId = '33333333-3333-4333-8333-333333333333';
+      mockState.museums.set(draftMuseumId, {
+        id: draftMuseumId,
+        name: 'Draft Museum',
+        status: 'draft',
+      });
+
+      const res = await request(app)
+        .post('/api/v1/carts')
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ museum_id: draftMuseumId });
+      expect(res.status).toBe(404);
+    });
+
     it('creates active cart successfully', async () => {
       const res = await request(app)
         .post('/api/v1/carts')
@@ -651,6 +666,32 @@ describe('Carts API (Phase 3)', () => {
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('product_museum_mismatch');
+    });
+
+    it('returns 404 when product is not published and 400 when quantity exceeds int32 max', async () => {
+      const draftProductId = '44444444-4444-4444-8444-444444444444';
+      mockState.products.set(draftProductId, {
+        id: draftProductId,
+        museumId: validMuseumId,
+        name: 'Secret Draft Item',
+        price: '10000.00',
+        currency: 'VND',
+        stockQuantity: 3,
+        status: 'draft',
+      });
+
+      const draftRes = await request(app)
+        .post(`/api/v1/carts/${cartId}/items`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ product_id: draftProductId, quantity: 1 });
+      expect(draftRes.status).toBe(404);
+
+      const overflowRes = await request(app)
+        .post(`/api/v1/carts/${cartId}/items`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ product_id: validProductId, quantity: 2_147_483_648 });
+      expect(overflowRes.status).toBe(400);
+      expect(overflowRes.body.error.code).toBe('validation_error');
     });
 
     it('adds item to cart successfully', async () => {

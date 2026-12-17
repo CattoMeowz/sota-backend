@@ -118,12 +118,12 @@ export async function createCart(
   museumId: string
 ): Promise<FormattedCart> {
   const [museum] = await db
-    .select({ id: museums.id })
+    .select({ id: museums.id, status: museums.status })
     .from(museums)
     .where(eq(museums.id, museumId))
     .limit(1);
 
-  if (!museum) {
+  if (!museum || museum.status !== 'published') {
     throw new NotFoundError('Museum not found');
   }
 
@@ -266,13 +266,23 @@ export async function addItemToCart(
     throw new BadRequestError('Cart is not active', 'cart_not_active');
   }
 
+  const [museum] = await db
+    .select({ status: museums.status })
+    .from(museums)
+    .where(eq(museums.id, cart.museumId))
+    .limit(1);
+
+  if (!museum || museum.status !== 'published') {
+    throw new NotFoundError('Product not found');
+  }
+
   const [product] = await db
     .select()
     .from(souvenirProducts)
     .where(eq(souvenirProducts.id, productId))
     .limit(1);
 
-  if (!product) {
+  if (!product || product.status !== 'published') {
     throw new NotFoundError('Product not found');
   }
 

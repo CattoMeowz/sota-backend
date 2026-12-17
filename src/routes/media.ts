@@ -6,6 +6,7 @@ import { sendCreated, sendPaginated, sendSuccess } from '../lib/response';
 import {
   adminMediaQuerySchema,
   idParamSchema,
+  MAX_PG_INT32,
   uuidSchema,
   type AdminMediaQuery,
 } from '../lib/validation';
@@ -45,7 +46,7 @@ export const createMediaBodySchema = z
           return Number.isInteger(parsed) ? parsed : val;
         }
         return val;
-      }, z.number().int('sort_order must be an integer').min(0, 'sort_order must be >= 0').optional())
+      }, z.number().int('sort_order must be an integer').min(0, 'sort_order must be >= 0').max(MAX_PG_INT32, `sort_order must not exceed ${MAX_PG_INT32}`).optional())
       .default(0),
     is_primary: z
       .preprocess((val) => {

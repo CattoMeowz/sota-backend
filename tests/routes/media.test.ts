@@ -768,6 +768,20 @@ describe('Phase 5.2 — Media Endpoints', () => {
       expect(res.status).toBe(403);
     });
 
+    it('returns 403 not_museum_admin before entity lookup when caller cannot manage museum_id', async () => {
+      const res = await request(app)
+        .post('/api/v1/admin/media')
+        .set('Authorization', 'Bearer museum_admin_token')
+        .attach('file', validJpegBuffer, 'photo.jpg')
+        .field('museum_id', otherMuseumId)
+        .field('entity_type', 'artifact')
+        .field('entity_id', '99999999-9999-4999-8999-999999999999')
+        .field('media_type', 'image');
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('not_museum_admin');
+    });
+
     it('rejects a bucket or museum id that does not match the target entity', async () => {
       // Entity belongs to museumId, but client sent otherMuseumId
       const res = await request(app)
