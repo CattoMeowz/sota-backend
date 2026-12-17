@@ -114,8 +114,8 @@ describe('AppError and normalizeError', () => {
     expect(normalized.code).toBe('conflict');
   });
 
-  it('normalizes Postgres input constraint errors (23502, 23514, 22P02) into 400 invalid_input', () => {
-    for (const pgCode of ['23502', '23514', '22P02']) {
+  it('normalizes Postgres input constraint errors (23502, 23514, 22003, 22P02) into 400 invalid_input', () => {
+    for (const pgCode of ['23502', '23514', '22003', '22P02']) {
       const normalized = normalizeError({ cause: { code: pgCode } });
       expect(normalized.statusCode).toBe(400);
       expect(normalized.code).toBe('invalid_input');

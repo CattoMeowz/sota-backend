@@ -31,7 +31,7 @@ Base: `<express-server-origin>/api/v1` (Auth endpoints are on Supabase: `https:/
 - IDs are UUIDs; timestamps are ISO 8601 UTC; dates are `YYYY-MM-DD`; money is a decimal string/number in VND (`numeric(12, 2)`).
 - Missing or invalid token → `401`; insufficient role or museum membership → `403`; missing or invisible resource → `404`; unique/FK conflict → `409`; validation or business rule failure → `400`; payload or file size exceeds limit → `413`.
 - Error shape: `{"error": {"code": "<error_token>", "message": "<human_readable_message>", "details"?: ...}}`. Clients branch on `error.code`, not on `error.message`.
-- Clients never send `user_id`, `created_at`, `updated_at`, `created_by`, generated columns (`line_total`, `total_amount`), `payment_status`, `entry_code`, or `shipping_fee`.
+- Clients never send `user_id`, `created_at`, `updated_at`, `completed_at`, `created_by`, generated columns (`line_total`, `total_amount`), `payment_status`, `entry_code`, or `shipping_fee`.
 
 ## 2. Auth endpoints (Supabase Auth)
 
@@ -152,7 +152,7 @@ No direct POST/PATCH/DELETE on invoices or order totals.
 | GET | `/api/v1/shop-orders/:id` | owner / museum admin | Order detail with items and invoice |
 | POST | `/api/v1/shop-orders/:id/cancel` | owner / museum admin | Allowed while `confirmed` and before `shipped`. Sets `cancelled` and restores `stock_quantity`; no refund. |
 | GET | `/api/v1/admin/museums/:museumId/shop-orders` | admin | Fulfillment queue for managed museum (filterable by `status`) |
-| PATCH | `/api/v1/admin/shop-orders/:id/fulfillment` | admin | Body `{status: "shipped" \| "completed"}`. Allows `confirmed → shipped → completed`. With delivery reporting enabled, Express writes `completed_at` atomically with the transition to `completed`. |
+| PATCH | `/api/v1/admin/shop-orders/:id/fulfillment` | admin | Body: `{status: "shipped" \| "completed"}`. Allows `confirmed → shipped → completed`; sets `completed_at` when transitioning to `completed`. |
 
 `POST /api/v1/carts/:cartId/checkout` error codes: `cart_not_found`, `cart_not_active`, `cart_empty`, `product_unavailable`, `out_of_stock`.
 
@@ -182,16 +182,14 @@ Both routes use inclusive `from` and `to` dates (`YYYY-MM-DD`) in `Asia/Ho_Chi_M
 
 ### Detailed report
 
-`/stats/report` returns `{data: {kind, from, to, timezone, limit, offset, total, revenue, daily, rows, ...}}`. `limit` defaults to 24 (max 100) and `offset` defaults to 0. Pagination applies only to `rows`. `revenue` and the daily `{date, revenue}` series cover the full range. Monetary amounts are decimal strings in VND.
+`/stats/report` returns `{data: {kind, from, to, timezone, limit, offset, total, revenue, daily, rows, ...}}`. `limit` defaults to 24 (max 100) and `offset` defaults to 0. Pagination applies only to `rows`. `revenue` and the daily `{date, revenue}` series (dates with matching paid orders, ordered ascending) cover the full range. Monetary amounts are decimal strings in VND (`"0.00"` when empty).
 
 | Kind | Period and totals | Row fields |
 |---|---|---|
 | `ticket` | Paid ticket orders by `created_at`. Includes `tickets_sold` and `by_type: [{id, name, quantity, lines}]`. `total` counts ticket lines. | `id`, `order_id`, `created_at`, `ticket_type_name`, `quantity`, `line_total` |
 | `shop` | Paid, completed shop orders by `completed_at`. Revenue sums `subtotal`. `total` counts orders and `missing_delivery_date` counts paid, completed orders without a completion timestamp across the museum. | `id`, `completed_at`, `subtotal`, `shipping_fee` |
 
-Delivery reporting requires a database with `completed_at` and `SHOP_DELIVERY_REPORT_ENABLED=true` in Express. While disabled, fulfillment remains available and omits the completion timestamp.
-
-Both routes may return `validation_error`, `invalid_date_range` (400), `not_museum_admin` (403), or `not_found` (404). An unauthenticated request returns 401. A shop report requested while disabled returns `shop_delivery_report_disabled` (503).
+Both routes may return `validation_error`, `invalid_date_range` (400), `not_museum_admin` (403), or `not_found` (404). An unauthenticated request returns 401.
 
 ## 11. Not provided
 

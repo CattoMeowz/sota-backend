@@ -1,5 +1,5 @@
 {
-  "id": "73b85e23-6a24-460b-9081-5f1ae54ee2ee",
+  "id": "a59e2699-2c50-423f-a51e-5ac2e47c3316",
   "prevId": "05efab85-8871-4ada-bf58-a7be0a2aa08c",
   "version": "7",
   "dialect": "postgresql",
@@ -1888,28 +1888,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "shop_orders_museum_id_completed_at_idx": {
-          "name": "shop_orders_museum_id_completed_at_idx",
-          "columns": [
-            {
-              "expression": "museum_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "completed_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"shop_orders\".\"completed_at\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}

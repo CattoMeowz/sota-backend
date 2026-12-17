@@ -213,6 +213,7 @@ export function normalizeError(err: unknown): AppError {
         return new ConflictError('Referenced resource conflict', 'conflict');
       case '23502':
       case '23514':
+      case '22003':
       case '22P02':
         return new BadRequestError('Invalid request data', 'invalid_input');
       default:

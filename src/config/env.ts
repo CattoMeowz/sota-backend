@@ -1,9 +1,6 @@
 import 'dotenv/config';
 
 export const env = {
-  get shopDeliveryReportEnabled() {
-    return process.env.SHOP_DELIVERY_REPORT_ENABLED === 'true';
-  },
   nodeEnv: process.env.NODE_ENV?.trim() || 'development',
   port: Number(process.env.PORT) || 3000,
   corsOrigin: process.env.CORS_ORIGIN?.trim() || '*',

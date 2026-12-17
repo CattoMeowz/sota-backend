@@ -10,8 +10,9 @@ import { paymentStatusEnum, shopOrderStatusEnum } from './enums';
 import { museums } from './museums';
 import { users } from './users';
 
-function shopOrderColumns() {
-  return {
+export const shopOrders = pgTable(
+  'shop_orders',
+  {
     id: uuid('id').defaultRandom().primaryKey(),
     userId: uuid('user_id')
       .notNull()
@@ -33,18 +34,8 @@ function shopOrderColumns() {
     shippingPhone: text('shipping_phone').notNull(),
     shippingAddress: text('shipping_address').notNull(),
     shippingCity: text('shipping_city'),
-    ...timestamps(),
-  };
-}
-
-// Keep checkout and fulfillment usable while the completion migration is deferred.
-export const shopOrdersWithoutCompletion = pgTable('shop_orders', shopOrderColumns());
-
-export const shopOrders = pgTable(
-  'shop_orders',
-  {
-    ...shopOrderColumns(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
+    ...timestamps(),
   },
   (t) => [
     check('shop_orders_subtotal_check', sql`${t.subtotal} >= 0`),

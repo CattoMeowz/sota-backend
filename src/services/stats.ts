@@ -1,6 +1,5 @@
 import { and, count, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '../db';
-import { env } from '../config/env';
 import {
   museums,
   shopOrders,
@@ -9,7 +8,7 @@ import {
   ticketTypes,
 } from '../db/schema';
 import { canManageMuseum } from '../lib/auth';
-import { AppError, BadRequestError, ForbiddenError, NotFoundError } from '../lib/errors';
+import { BadRequestError, ForbiddenError, NotFoundError } from '../lib/errors';
 import { parseMoneyToMinorUnits } from '../lib/money';
 import type { AdminStatsReportQuery } from '../lib/validation';
 import {
@@ -304,9 +303,6 @@ export async function getAdminMuseumReport(
   const period = { from, to, timezone: VN_TIMEZONE, limit, offset };
 
   if (kind === 'shop') {
-    if (!env.shopDeliveryReportEnabled) {
-      throw new AppError(503, 'shop_delivery_report_disabled', 'Delivered shop revenue is not enabled');
-    }
     const paidDelivered = and(
       eq(shopOrders.museumId, museumId),
       eq(shopOrders.paymentStatus, 'paid'),
@@ -321,7 +317,7 @@ export async function getAdminMuseumReport(
     const [[summary], [legacy], daily, rows] = await Promise.all([
       db.select({
         total: count(),
-        revenue: sql<string>`coalesce(sum(${shopOrders.subtotal}), 0)::text`,
+        revenue: sql<string>`coalesce(sum(${shopOrders.subtotal}), 0::numeric(12, 2))::text`,
       }).from(shopOrders).where(inPeriod),
       db.select({ total: count() }).from(shopOrders)
         .where(and(paidDelivered, isNull(shopOrders.completedAt))),
@@ -339,8 +335,13 @@ export async function getAdminMuseumReport(
         .limit(limit).offset(offset),
     ]);
     return {
-      ...period, kind, total: summary.total, revenue: summary.revenue,
-      missing_delivery_date: legacy.total, daily, rows,
+      ...period,
+      kind,
+      total: Number(summary?.total ?? 0),
+      revenue: summary?.revenue ?? '0.00',
+      missing_delivery_date: Number(legacy?.total ?? 0),
+      daily,
+      rows,
     };
   }
 
@@ -352,7 +353,7 @@ export async function getAdminMuseumReport(
   );
   const date = sql<string>`to_char(timezone(${VN_TIMEZONE}, ${ticketOrders.createdAt}), 'YYYY-MM-DD')`;
   const [[summary], daily, by_type, rows] = await Promise.all([
-    db.select({ revenue: sql<string>`coalesce(sum(${ticketOrders.totalAmount}), 0)::text` })
+    db.select({ revenue: sql<string>`coalesce(sum(${ticketOrders.totalAmount}), 0::numeric(12, 2))::text` })
       .from(ticketOrders).where(paidInPeriod),
     db.select({
       date,
@@ -383,8 +384,8 @@ export async function getAdminMuseumReport(
   ]);
   return {
     ...period, kind,
-    total: by_type.reduce((total, type) => total + type.lines, 0),
-    tickets_sold: by_type.reduce((total, type) => total + type.quantity, 0),
-    revenue: summary.revenue, daily, by_type, rows,
+    total: by_type.reduce((total, type) => total + Number(type.lines), 0),
+    tickets_sold: by_type.reduce((total, type) => total + Number(type.quantity), 0),
+    revenue: summary?.revenue ?? '0.00', daily, by_type, rows,
   };
 }
