@@ -31,7 +31,7 @@ Base: `<express-server-origin>/api/v1` (Auth endpoints are on Supabase: `https:/
 - IDs are UUIDs; timestamps are ISO 8601 UTC; dates are `YYYY-MM-DD`; money is a decimal string/number in VND (`numeric(12, 2)`).
 - Missing or invalid token → `401`; insufficient role or museum membership → `403`; missing or invisible resource → `404`; unique/FK conflict → `409`; validation or business rule failure → `400`; payload or file size exceeds limit → `413`.
 - Error shape: `{"error": {"code": "<error_token>", "message": "<human_readable_message>", "details"?: ...}}`. Clients branch on `error.code`, not on `error.message`.
-- Clients never send `user_id`, `created_at`, `updated_at`, `created_by`, generated columns (`line_total`, `total_amount`), `payment_status`, `entry_code`, or `shipping_fee`.
+- Clients never send `user_id`, `created_at`, `updated_at`, `completed_at`, `created_by`, generated columns (`line_total`, `total_amount`), `payment_status`, `entry_code`, or `shipping_fee`.
 
 ## 2. Auth endpoints (Supabase Auth)
 
@@ -68,11 +68,12 @@ No token required. Only `published` museums and their `published` / available ch
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/museums` | List published museums (`limit`, `offset`, ordered by `created_at` desc) |
-| GET | `/api/v1/museums/:slug` | Published museum detail with embedded published `artifacts`, `souvenir_products`, and available `ticket_types` |
-| GET | `/api/v1/museums/:museumId/artifacts` | Published artifacts of a published museum |
-| GET | `/api/v1/artifacts/:id` | Published artifact detail (requires parent museum `published`) |
-| GET | `/api/v1/museums/:museumId/products` | Published souvenir products of a published museum |
-| GET | `/api/v1/products/:id` | Published souvenir product detail (requires parent museum `published`) |
+| GET | `/api/v1/museums/:slug` | Published museum detail with embedded published `artifacts` (with `primary_media`), `souvenir_products` (with `primary_media`), and available `ticket_types` |
+| GET | `/api/v1/museums/:museumId/artifacts` | Published artifacts of a published museum (each with `primary_media`) |
+| GET | `/api/v1/artifacts/:id` | Published artifact detail (with `primary_media`; requires parent museum `published`) |
+| GET | `/api/v1/products` | List published souvenir products across published museums (`museum_id?`, `museum_slug?`, `limit`, `offset`; each with `museum_slug`, `museum_name`, and `primary_media`) |
+| GET | `/api/v1/museums/:museumId/products` | Published souvenir products of a published museum (each with `primary_media`) |
+| GET | `/api/v1/products/:id` | Published souvenir product detail (with `primary_media`; requires parent museum `published`) |
 | GET | `/api/v1/museums/:museumId/ticket-types` | Available ticket types of a published museum |
 | GET | `/api/v1/media` | Query: `entity_type=artifact\|souvenir&entity_id=:id`; ordered by `sort_order` asc (requires parent museum & entity `published`) |
 
@@ -98,6 +99,7 @@ Admin reads include `draft` and `archived` rows for managed museums:
 | GET | `/api/v1/admin/museums/:museumId/ticket-types` | admin | Including unavailable types |
 | POST | `/api/v1/admin/museums/:museumId/ticket-types` | admin | `{name, description?, price, is_available?}` |
 | PATCH | `/api/v1/admin/ticket-types/:id` | admin | Including `price`, `is_available` |
+| GET | `/api/v1/admin/media` | admin | Query: `museum_id` (required), `entity_type?`, `entity_id?`, `limit`, `offset`. Each row includes a nullable `entity_name`, including draft and archived targets. Ordered by `sort_order` asc, `created_at` desc, `id` asc. |
 | POST | `/api/v1/admin/media` | admin | `multipart/form-data`: `file` + `{museum_id, entity_type, entity_id, media_type, sort_order?, is_primary?}` |
 | PATCH | `/api/v1/admin/media/:id` | admin | `{sort_order?, is_primary?}` |
 | DELETE | `/api/v1/admin/media/:id` | admin | Deletes `media_assets` row + best-effort Storage object deletion |
@@ -129,8 +131,8 @@ No direct POST/PATCH/DELETE on invoices or order totals.
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | POST | `/api/v1/ticket-orders` | authenticated | Body: `{museum_id, visit_date, time_slot, items: [{ticket_type_id, quantity}]}`. Creates order + items from current prices, runs fake payment (`confirmed`/`paid`), generates `entry_code`, creates `TKT-` invoice. Returns order with items and invoice. |
-| GET | `/api/v1/ticket-orders` | authenticated | Own ticket orders (`limit`, `offset`) |
-| GET | `/api/v1/ticket-orders/:id` | owner / museum admin | Order detail with items and invoice |
+| GET | `/api/v1/ticket-orders` | authenticated | Own ticket orders (`limit`, `offset`), each with `items` (including `ticket_type_name`) and `invoice` |
+| GET | `/api/v1/ticket-orders/:id` | owner / museum admin | Order detail with `items` (including `ticket_type_name`) and `invoice` |
 | POST | `/api/v1/ticket-orders/:id/cancel` | owner / museum admin | Allowed while `confirmed` and before `visit_date` (`Asia/Ho_Chi_Minh`). Sets `cancelled`; no refund. |
 | GET | `/api/v1/admin/museums/:museumId/ticket-orders` | admin | Gate list for managed museum (filterable by `visit_date`, `status`) |
 | POST | `/api/v1/admin/ticket-orders/redeem` | admin | Body: `{entry_code}`. Requires active membership in order's museum, `status = confirmed`, and `visit_date` = today in `Asia/Ho_Chi_Minh`. Sets `used` / `used_at`. |
@@ -151,11 +153,11 @@ No direct POST/PATCH/DELETE on invoices or order totals.
 | POST | `/api/v1/carts/:cartId/vnpay-checkout` | authenticated cart owner | Same shipping fields as simulation checkout, plus `expected_total` (VND decimal string ending in optional `.00`). Express recalculates the amount and rejects a stale total. Returns `{order_id, payment_url}` on the sandbox host. |
 | GET | `/api/v1/shop-orders/:id/vnpay-link` | order owner | Reissues the URL for the same unpaid, unexpired sandbox order. |
 | GET | `/api/v1/payments/vnpay/ipn` | verified VNPay HMAC | Returns VNPay's `{RspCode, Message}` response. Checks merchant, reference, amount and final result before a transactional update. The browser return is read-only. |
-
-Shop orders expose `payment_method` (`simulation` by default, or `vnpay_sandbox`) and nullable `payment_expires_at`. Pending sandbox orders have no invoice. Status remains pending if the browser returns before IPN.
 | POST | `/api/v1/shop-orders/:id/cancel` | owner / museum admin | Allowed while `confirmed` and before `shipped`. Sets `cancelled` and restores `stock_quantity`; no refund. |
 | GET | `/api/v1/admin/museums/:museumId/shop-orders` | admin | Fulfillment queue for managed museum (filterable by `status`) |
-| PATCH | `/api/v1/admin/shop-orders/:id/fulfillment` | admin | Body: `{status: "shipped" \| "completed"}`. Allows `confirmed → shipped → completed`. |
+| PATCH | `/api/v1/admin/shop-orders/:id/fulfillment` | admin | Body: `{status: "shipped" \| "completed"}`. Allows `confirmed → shipped → completed`; sets `completed_at` when transitioning to `completed`. |
+
+Shop orders expose `payment_method` (`simulation` by default, or `vnpay_sandbox`) and nullable `payment_expires_at`. Pending sandbox orders have no invoice. Status remains pending if the browser returns before IPN.
 
 `POST /api/v1/carts/:cartId/checkout` error codes: `cart_not_found`, `cart_not_active`, `cart_empty`, `product_unavailable`, `out_of_stock`.
 
@@ -170,6 +172,30 @@ Buckets `museum-media` and `souvenir-media` are public. Object keys follow `{mus
 - Admin uploads go through `POST /api/v1/admin/media` (`multipart/form-data`). Maximum file size is 10 MB (files exceeding limit return `413 payload_too_large`). Express validates museum admin scope, file size, binary signature, MIME type (`image/jpeg`, `image/png`, `image/webp`, `video/mp4`, `video/webm`), and matching extension before uploading to Supabase Storage (or S3-compatible endpoint) and inserting the `media_assets` row.
 - Public reads use the bucket public URL (`GET /storage/v1/object/public/{bucket}/{path}`); signed URLs are not used in this demo.
 
-## 10. Not provided
+## 10. Museum stats — admin
+
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| GET | `/api/v1/admin/museums/:museumId/stats` | admin | Overview totals and time series. A single-day range includes 24 hourly ticket buckets. |
+| GET | `/api/v1/admin/museums/:museumId/stats/report` | admin | Detailed report with `kind=ticket\|shop` (default `ticket`), daily totals, and paginated rows. |
+
+Both routes use inclusive `from` and `to` dates (`YYYY-MM-DD`) in `Asia/Ho_Chi_Minh`. `to` defaults to today and `from` defaults to 29 days before `to`. Authentication and museum permissions follow §5.
+
+### Overview
+
+`/stats` returns `{data: {museum_id, from, to, timezone, currency, summary, daily, hourly?}}`. Revenue and sold tickets are grouped by order creation time for paid orders, including paid tickets later cancelled. `pending_shop_orders` counts current `confirmed` orders independently of the date range. For `from = to`, `hourly` contains 24 entries with `hour` (0–23), `tickets_sold`, and `ticket_revenue`, including zeroes for empty hours. For example, Overview for December 17 requests `/stats?from=2026-12-17&to=2026-12-17`.
+
+### Detailed report
+
+`/stats/report` returns `{data: {kind, from, to, timezone, limit, offset, total, revenue, daily, rows, ...}}`. `limit` defaults to 24 (max 100) and `offset` defaults to 0. Pagination applies only to `rows`. `revenue` and the daily `{date, revenue}` series (dates with matching paid orders, ordered ascending) cover the full range. Monetary amounts are decimal strings in VND (`"0.00"` when empty).
+
+| Kind | Period and totals | Row fields |
+|---|---|---|
+| `ticket` | Paid ticket orders by `created_at`. Includes `tickets_sold` and `by_type: [{id, name, quantity, lines}]`. `total` counts ticket lines. | `id`, `order_id`, `created_at`, `ticket_type_name`, `quantity`, `line_total` |
+| `shop` | Paid, completed shop orders by `completed_at`. Revenue sums `subtotal`. `total` counts orders and `missing_delivery_date` counts paid, completed orders without a completion timestamp across the museum. | `id`, `completed_at`, `subtotal`, `shipping_fee` |
+
+Both routes may return `validation_error`, `invalid_date_range` (400), `not_museum_admin` (403), or `not_found` (404). An unauthenticated request returns 401.
+
+## 11. Not provided
 
 No endpoints for role/membership provisioning, production payments, refunds, audit logs, account deletion, capacity checks, configurable slots, multi-museum carts/orders, per-person QR codes, search, or notifications. Catalog rows are never deleted, only archived; invoices are never modified.

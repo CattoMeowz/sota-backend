@@ -1,8 +1,8 @@
 import path from 'path';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ne, sql } from 'drizzle-orm';
 import { env } from '../config/env';
 import { db } from '../db';
-import { artifacts, mediaAssets, souvenirProducts } from '../db/schema';
+import { artifacts, mediaAssets, museums, souvenirProducts } from '../db/schema';
 import { canManageMuseum } from '../lib/auth';
 import {
   BadRequestError,
@@ -138,6 +138,22 @@ export function validateMediaFile(
   return { detectedMime, extension };
 }
 
+export const mediaAssetFields = {
+  id: mediaAssets.id,
+  museum_id: mediaAssets.museumId,
+  entity_type: mediaAssets.entityType,
+  entity_id: mediaAssets.entityId,
+  media_type: mediaAssets.mediaType,
+  storage_bucket: mediaAssets.storageBucket,
+  storage_path: mediaAssets.storagePath,
+  mime_type: mediaAssets.mimeType,
+  sort_order: mediaAssets.sortOrder,
+  is_primary: mediaAssets.isPrimary,
+  created_by: mediaAssets.createdBy,
+  created_at: mediaAssets.createdAt,
+  updated_at: mediaAssets.updatedAt,
+};
+
 export interface CreateAdminMediaInput {
   userId: string;
   museumId: string;
@@ -149,8 +165,93 @@ export interface CreateAdminMediaInput {
   isPrimary?: boolean;
 }
 
+export interface ListAdminMediaOptions {
+  museum_id: string;
+  entity_type?: 'artifact' | 'souvenir';
+  entity_id?: string;
+  limit: number;
+  offset: number;
+}
+
+/** Lists media assets of a museum (including draft/archived entities) for an authorized admin. */
+export async function listAdminMedia(
+  userId: string,
+  options: ListAdminMediaOptions
+) {
+  const [museum] = await db
+    .select({ id: museums.id })
+    .from(museums)
+    .where(eq(museums.id, options.museum_id))
+    .limit(1);
+
+  if (!museum) {
+    throw new NotFoundError('Museum not found');
+  }
+
+  const allowed = await canManageMuseum(userId, options.museum_id);
+  if (!allowed) {
+    throw new ForbiddenError(
+      'Museum admin access required',
+      'not_museum_admin'
+    );
+  }
+
+  const conditions = [eq(mediaAssets.museumId, options.museum_id)];
+  if (options.entity_type) {
+    conditions.push(eq(mediaAssets.entityType, options.entity_type));
+  }
+  if (options.entity_id) {
+    conditions.push(eq(mediaAssets.entityId, options.entity_id));
+  }
+
+  const whereCondition = and(...conditions);
+
+  const [{ total }] = await db
+    .select({ total: count() })
+    .from(mediaAssets)
+    .where(whereCondition);
+
+  const media = await db
+    .select({
+      ...mediaAssetFields,
+      entity_name: sql<string | null>`coalesce(${artifacts.name}, ${souvenirProducts.name})`,
+    })
+    .from(mediaAssets)
+    .leftJoin(artifacts, and(
+      eq(mediaAssets.entityType, 'artifact'),
+      eq(mediaAssets.entityId, artifacts.id),
+      eq(mediaAssets.museumId, artifacts.museumId)
+    ))
+    .leftJoin(souvenirProducts, and(
+      eq(mediaAssets.entityType, 'souvenir'),
+      eq(mediaAssets.entityId, souvenirProducts.id),
+      eq(mediaAssets.museumId, souvenirProducts.museumId)
+    ))
+    .where(whereCondition)
+    .orderBy(
+      asc(mediaAssets.sortOrder),
+      desc(mediaAssets.createdAt),
+      asc(mediaAssets.id)
+    )
+    .limit(options.limit)
+    .offset(options.offset);
+
+  return {
+    media,
+    total: Number(total),
+  };
+}
+
 /** Uploads file to Supabase Storage and creates media_assets row in a safe transaction. */
 export async function createAdminMedia(input: CreateAdminMediaInput) {
+  const allowed = await canManageMuseum(input.userId, input.museumId);
+  if (!allowed) {
+    throw new ForbiddenError(
+      'Museum admin access required',
+      'not_museum_admin'
+    );
+  }
+
   const { detectedMime, extension } = validateMediaFile(
     input.file,
     input.mediaType
@@ -184,14 +285,6 @@ export async function createAdminMedia(input: CreateAdminMediaInput) {
   if (input.museumId !== realMuseumId) {
     throw new ForbiddenError(
       'Entity does not belong to the specified museum',
-      'not_museum_admin'
-    );
-  }
-
-  const allowed = await canManageMuseum(input.userId, realMuseumId);
-  if (!allowed) {
-    throw new ForbiddenError(
-      'Museum admin access required',
       'not_museum_admin'
     );
   }
@@ -253,7 +346,7 @@ export async function createAdminMedia(input: CreateAdminMediaInput) {
           isPrimary: input.isPrimary ?? false,
           createdBy: input.userId,
         })
-        .returning();
+        .returning(mediaAssetFields);
 
       return inserted;
     });
@@ -332,7 +425,7 @@ export async function updateAdminMedia(
       .update(mediaAssets)
       .set(patchValues)
       .where(eq(mediaAssets.id, mediaId))
-      .returning();
+      .returning(mediaAssetFields);
 
     return result;
   });

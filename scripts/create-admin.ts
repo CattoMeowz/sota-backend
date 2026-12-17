@@ -65,10 +65,9 @@ export async function runCreateAdmin(
     }
   }
 
-  const supabase = deps.supabase ?? getSupabaseAdminClient();
   const dbClient = deps.dbClient ?? db;
 
-  // 1. If museum is specified, verify it exists before modifying auth/users
+  // 1. If museum is specified, verify it exists before initializing Supabase Auth or modifying auth/users
   let targetMuseum: { id: string; name: string; slug: string } | null = null;
   if (options.museum) {
     targetMuseum = await findMuseumByIdOrSlug(dbClient, options.museum);
@@ -78,6 +77,8 @@ export async function runCreateAdmin(
       );
     }
   }
+
+  const supabase = deps.supabase ?? getSupabaseAdminClient();
 
   console.log(`\n--- Provisioning Museum Admin: ${options.email} ---`);
 

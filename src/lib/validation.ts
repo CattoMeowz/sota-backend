@@ -6,6 +6,8 @@ import {
   MAX_PAGINATION_LIMIT,
 } from './response';
 
+export const MAX_PG_INT32 = 2_147_483_647;
+
 export const uuidSchema = z.uuid('Invalid UUID format');
 
 export const idParamSchema = z.object({
@@ -35,6 +37,7 @@ export const paginationQuerySchema = z.object({
       .number()
       .int('offset must be an integer')
       .min(0, 'offset must be at least 0')
+      .max(MAX_PG_INT32, `offset must not exceed ${MAX_PG_INT32}`)
   ).default(DEFAULT_PAGINATION_OFFSET),
 });
 
@@ -46,6 +49,21 @@ export const mediaQuerySchema = paginationQuerySchema.extend({
 });
 
 export type MediaQuery = z.infer<typeof mediaQuerySchema>;
+
+export const adminMediaQuerySchema = paginationQuerySchema.extend({
+  museum_id: uuidSchema,
+  entity_type: z.enum(['artifact', 'souvenir']).optional(),
+  entity_id: uuidSchema.optional(),
+});
+
+export type AdminMediaQuery = z.infer<typeof adminMediaQuerySchema>;
+
+export const productsQuerySchema = paginationQuerySchema.extend({
+  museum_id: uuidSchema.optional(),
+  museum_slug: z.string().trim().min(1, 'museum_slug cannot be empty').optional(),
+});
+
+export type ProductsQuery = z.infer<typeof productsQuerySchema>;
 
 const DATE_YYYY_MM_DD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -60,7 +78,9 @@ export function isValidCalendarDate(value: string): boolean {
   const month = Number(monthStr);
   const day = Number(dayStr);
 
-  const utcDate = new Date(Date.UTC(year, month - 1, day));
+  const utcDate = new Date(0);
+  utcDate.setUTCFullYear(year, month - 1, day);
+  utcDate.setUTCHours(0, 0, 0, 0);
   return (
     utcDate.getUTCFullYear() === year &&
     utcDate.getUTCMonth() === month - 1 &&
@@ -72,17 +92,33 @@ export const dateStringSchema = z
   .string()
   .refine(isValidCalendarDate, 'Invalid date; expected YYYY-MM-DD');
 
+export const adminStatsQuerySchema = z.object({
+  from: dateStringSchema.optional(),
+  to: dateStringSchema.optional(),
+});
+
+export type AdminStatsQuery = z.infer<typeof adminStatsQuerySchema>;
+
+export const adminStatsReportQuerySchema = paginationQuerySchema.extend({
+  ...adminStatsQuerySchema.shape,
+  kind: z.enum(['ticket', 'shop']).default('ticket'),
+});
+
+export type AdminStatsReportQuery = z.infer<typeof adminStatsReportQuerySchema>;
+
 export const timeSlotSchema = z.enum(TICKET_TIME_SLOTS);
 
 export const positiveIntSchema = z
   .number()
   .int('Must be an integer')
-  .min(1, 'Must be at least 1');
+  .min(1, 'Must be at least 1')
+  .max(MAX_PG_INT32, `Must not exceed ${MAX_PG_INT32}`);
 
 export const nonNegativeIntSchema = z
   .number()
   .int('Must be an integer')
-  .min(0, 'Must be at least 0');
+  .min(0, 'Must be at least 0')
+  .max(MAX_PG_INT32, `Must not exceed ${MAX_PG_INT32}`);
 
 export const nonNegativeNumberSchema = z
   .number()

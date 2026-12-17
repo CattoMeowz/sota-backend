@@ -2,13 +2,20 @@ import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { BadRequestError } from '../lib/errors';
-import { sendCreated, sendSuccess } from '../lib/response';
-import { idParamSchema, uuidSchema } from '../lib/validation';
+import { sendCreated, sendPaginated, sendSuccess } from '../lib/response';
+import {
+  adminMediaQuerySchema,
+  idParamSchema,
+  MAX_PG_INT32,
+  uuidSchema,
+  type AdminMediaQuery,
+} from '../lib/validation';
 import { requireAuth } from '../middleware/auth';
 import { getValidated, validate } from '../middleware/validate';
 import {
   createAdminMedia,
   deleteAdminMedia,
+  listAdminMedia,
   updateAdminMedia,
 } from '../services/media';
 
@@ -39,7 +46,7 @@ export const createMediaBodySchema = z
           return Number.isInteger(parsed) ? parsed : val;
         }
         return val;
-      }, z.number().int('sort_order must be an integer').min(0, 'sort_order must be >= 0').optional())
+      }, z.number().int('sort_order must be an integer').min(0, 'sort_order must be >= 0').max(MAX_PG_INT32, `sort_order must not exceed ${MAX_PG_INT32}`).optional())
       .default(0),
     is_primary: z
       .preprocess((val) => {
@@ -65,7 +72,7 @@ export const patchMediaBodySchema = z
         return Number.isInteger(parsed) ? parsed : val;
       }
       return val;
-    }, z.number().int('sort_order must be an integer').min(0, 'sort_order must be >= 0').optional()),
+    }, z.number().int('sort_order must be an integer').min(0, 'sort_order must be >= 0').max(MAX_PG_INT32, `sort_order must not exceed ${MAX_PG_INT32}`).optional()),
     is_primary: z.preprocess((val) => {
       if (val === undefined) return undefined;
       if (val === 'true' || val === true) return true;
@@ -78,6 +85,28 @@ export const patchMediaBodySchema = z
     (data) => data.sort_order !== undefined || data.is_primary !== undefined,
     'At least one field must be provided to update'
   );
+
+mediaRouter.get(
+  '/admin/media',
+  requireAuth,
+  validate({ query: adminMediaQuerySchema }),
+  async (req, res) => {
+    const { query } = getValidated<unknown, AdminMediaQuery>(req);
+    const { media, total } = await listAdminMedia(req.auth!.userId, {
+      museum_id: query.museum_id,
+      entity_type: query.entity_type,
+      entity_id: query.entity_id,
+      limit: query.limit,
+      offset: query.offset,
+    });
+
+    sendPaginated(res, media, {
+      limit: query.limit,
+      offset: query.offset,
+      total,
+    });
+  }
+);
 
 mediaRouter.post(
   '/admin/media',

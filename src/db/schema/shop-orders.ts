@@ -39,6 +39,7 @@ export const shopOrders = pgTable(
     shippingPhone: text('shipping_phone').notNull(),
     shippingAddress: text('shipping_address').notNull(),
     shippingCity: text('shipping_city'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
     ...timestamps(),
   },
   (t) => [
@@ -49,6 +50,9 @@ export const shopOrders = pgTable(
       t.userId,
       t.createdAt.desc()
     ),
+    index('shop_orders_museum_id_completed_at_idx')
+      .on(t.museumId, t.completedAt.desc())
+      .where(sql`${t.completedAt} is not null`),
     index('shop_orders_museum_id_created_at_idx').on(
       t.museumId,
       t.createdAt.desc()

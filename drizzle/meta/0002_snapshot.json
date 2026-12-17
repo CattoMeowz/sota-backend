@@ -1,5 +1,5 @@
 {
-  "id": "3535af63-2a2f-4167-b6c8-2c0ef1f4791a",
+  "id": "a59e2699-2c50-423f-a51e-5ac2e47c3316",
   "prevId": "05efab85-8871-4ada-bf58-a7be0a2aa08c",
   "version": "7",
   "dialect": "postgresql",
@@ -1795,30 +1795,6 @@
           "notNull": true,
           "default": "'unpaid'"
         },
-        "vnpay_cart_id": {
-          "name": "vnpay_cart_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "vnpay_expires_at": {
-          "name": "vnpay_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "vnpay_billing_email": {
-          "name": "vnpay_billing_email",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "vnpay_transaction_no": {
-          "name": "vnpay_transaction_no",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "subtotal": {
           "name": "subtotal",
           "type": "numeric(12, 2)",
@@ -1870,6 +1846,12 @@
         "shipping_city": {
           "name": "shipping_city",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -1958,38 +1940,10 @@
           ],
           "onDelete": "restrict",
           "onUpdate": "no action"
-        },
-        "shop_orders_vnpay_cart_id_carts_id_fk": {
-          "name": "shop_orders_vnpay_cart_id_carts_id_fk",
-          "tableFrom": "shop_orders",
-          "tableTo": "carts",
-          "columnsFrom": [
-            "vnpay_cart_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "shop_orders_vnpay_cart_id_unique": {
-          "name": "shop_orders_vnpay_cart_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "vnpay_cart_id"
-          ]
-        },
-        "shop_orders_vnpay_transaction_no_unique": {
-          "name": "shop_orders_vnpay_transaction_no_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "vnpay_transaction_no"
-          ]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
         "shop_orders_subtotal_check": {

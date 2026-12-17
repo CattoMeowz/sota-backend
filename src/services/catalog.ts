@@ -70,6 +70,29 @@ export interface PublicSouvenirProductItem {
   updated_at: Date;
 }
 
+export interface PrimaryMediaSummary {
+  id: string;
+  storage_bucket: string;
+  storage_path: string;
+  mime_type: string;
+  media_type: 'image' | 'video';
+}
+
+export interface PublicArtifactWithMediaItem extends PublicArtifactItem {
+  primary_media: PrimaryMediaSummary | null;
+}
+
+export interface PublicSouvenirProductWithMediaItem
+  extends PublicSouvenirProductItem {
+  primary_media: PrimaryMediaSummary | null;
+}
+
+export interface PublicCrossMuseumProductItem
+  extends PublicSouvenirProductWithMediaItem {
+  museum_slug: string;
+  museum_name: string;
+}
+
 export interface PublicTicketTypeItem {
   id: string;
   museum_id: string;
@@ -83,8 +106,8 @@ export interface PublicTicketTypeItem {
 }
 
 export interface PublicMuseumDetail extends PublicMuseumItem {
-  artifacts: PublicArtifactItem[];
-  souvenir_products: PublicSouvenirProductItem[];
+  artifacts: PublicArtifactWithMediaItem[];
+  souvenir_products: PublicSouvenirProductWithMediaItem[];
   ticket_types: PublicTicketTypeItem[];
 }
 
@@ -98,8 +121,23 @@ export interface ListPublicArtifactsResult {
   total: number;
 }
 
+export interface ListPublicArtifactsWithMediaResult {
+  artifacts: PublicArtifactWithMediaItem[];
+  total: number;
+}
+
 export interface ListPublicProductsResult {
   products: PublicSouvenirProductItem[];
+  total: number;
+}
+
+export interface ListPublicProductsWithMediaResult {
+  products: PublicSouvenirProductWithMediaItem[];
+  total: number;
+}
+
+export interface ListPublicCrossMuseumProductsResult {
+  products: PublicCrossMuseumProductItem[];
   total: number;
 }
 
@@ -204,6 +242,60 @@ const publicMediaFields = {
   updated_at: mediaAssets.updatedAt,
 };
 
+/**
+ * Batch-loads the preferred primary media summary for a list of artifacts or souvenirs
+ * using a single query ordered by `is_primary DESC, sort_order ASC, id ASC`.
+ */
+export async function attachPrimaryMedia<T extends { id: string }>(
+  entityType: 'artifact' | 'souvenir',
+  items: T[]
+): Promise<Array<T & { primary_media: PrimaryMediaSummary | null }>> {
+  if (items.length === 0) {
+    return [];
+  }
+
+  const ids = Array.from(new Set(items.map((item) => item.id)));
+  const mediaRows = await db
+    .select({
+      id: mediaAssets.id,
+      entity_id: mediaAssets.entityId,
+      storage_bucket: mediaAssets.storageBucket,
+      storage_path: mediaAssets.storagePath,
+      mime_type: mediaAssets.mimeType,
+      media_type: mediaAssets.mediaType,
+    })
+    .from(mediaAssets)
+    .where(
+      and(
+        eq(mediaAssets.entityType, entityType),
+        inArray(mediaAssets.entityId, ids)
+      )
+    )
+    .orderBy(
+      desc(mediaAssets.isPrimary),
+      asc(mediaAssets.sortOrder),
+      asc(mediaAssets.id)
+    );
+
+  const primaryByEntityId = new Map<string, PrimaryMediaSummary>();
+  for (const row of mediaRows) {
+    if (!primaryByEntityId.has(row.entity_id)) {
+      primaryByEntityId.set(row.entity_id, {
+        id: row.id,
+        storage_bucket: row.storage_bucket,
+        storage_path: row.storage_path,
+        mime_type: row.mime_type,
+        media_type: row.media_type,
+      });
+    }
+  }
+
+  return items.map((item) => ({
+    ...item,
+    primary_media: primaryByEntityId.get(item.id) ?? null,
+  }));
+}
+
 /** Lists published museums with limit and offset. */
 export async function listPublicMuseums(
   limit: number,
@@ -271,10 +363,15 @@ export async function getPublicMuseumBySlug(
       .orderBy(desc(ticketTypes.createdAt), asc(ticketTypes.id)),
   ]);
 
+  const [artifactsWithMedia, productsWithMedia] = await Promise.all([
+    attachPrimaryMedia('artifact', artifactRows),
+    attachPrimaryMedia('souvenir', productRows),
+  ]);
+
   return {
     ...museum,
-    artifacts: artifactRows,
-    souvenir_products: productRows,
+    artifacts: artifactsWithMedia,
+    souvenir_products: productsWithMedia,
     ticket_types: ticketTypeRows,
   };
 }
@@ -284,7 +381,7 @@ export async function listPublicMuseumArtifacts(
   museumId: string,
   limit: number,
   offset: number
-): Promise<ListPublicArtifactsResult> {
+): Promise<ListPublicArtifactsWithMediaResult> {
   const [museum] = await db
     .select({ id: museums.id })
     .from(museums)
@@ -317,8 +414,10 @@ export async function listPublicMuseumArtifacts(
     .limit(limit)
     .offset(offset);
 
+  const artifactsWithMedia = await attachPrimaryMedia('artifact', artifactRows);
+
   return {
-    artifacts: artifactRows,
+    artifacts: artifactsWithMedia,
     total: Number(total),
   };
 }
@@ -326,7 +425,7 @@ export async function listPublicMuseumArtifacts(
 /** Fetches a published artifact by id. Throws 404 if the artifact or its parent museum is not published. */
 export async function getPublicArtifactById(
   id: string
-): Promise<PublicArtifactItem> {
+): Promise<PublicArtifactWithMediaItem> {
   const [artifact] = await db
     .select(publicArtifactFields)
     .from(artifacts)
@@ -350,7 +449,8 @@ export async function getPublicArtifactById(
     throw new NotFoundError('Artifact not found');
   }
 
-  return artifact;
+  const [artifactWithMedia] = await attachPrimaryMedia('artifact', [artifact]);
+  return artifactWithMedia;
 }
 
 /** Lists published media assets for a published artifact or souvenir product. */
@@ -730,12 +830,83 @@ export async function updateAdminArtifact(
   return updated;
 }
 
+export interface ListPublicProductsOptions {
+  museum_id?: string;
+  museum_slug?: string;
+  limit: number;
+  offset: number;
+}
+
+/** Lists published souvenir products across published museums with optional museum filters and primary_media. */
+export async function listPublicProducts(
+  options: ListPublicProductsOptions
+): Promise<ListPublicCrossMuseumProductsResult> {
+  const museumConditions = [eq(museums.status, 'published')];
+  if (options.museum_id) {
+    museumConditions.push(eq(museums.id, options.museum_id));
+  }
+  if (options.museum_slug) {
+    museumConditions.push(eq(museums.slug, options.museum_slug));
+  }
+
+  const publishedMuseums = await db
+    .select({
+      id: museums.id,
+      slug: museums.slug,
+      name: museums.name,
+    })
+    .from(museums)
+    .where(and(...museumConditions));
+
+  if (publishedMuseums.length === 0) {
+    return {
+      products: [],
+      total: 0,
+    };
+  }
+
+  const museumById = new Map(publishedMuseums.map((m) => [m.id, m]));
+  const museumIds = publishedMuseums.map((m) => m.id);
+
+  const whereCondition = and(
+    eq(souvenirProducts.status, 'published'),
+    inArray(souvenirProducts.museumId, museumIds)
+  );
+
+  const [{ total }] = await db
+    .select({ total: count() })
+    .from(souvenirProducts)
+    .where(whereCondition);
+
+  const rows = await db
+    .select(publicSouvenirProductFields)
+    .from(souvenirProducts)
+    .where(whereCondition)
+    .orderBy(desc(souvenirProducts.createdAt), asc(souvenirProducts.id))
+    .limit(options.limit)
+    .offset(options.offset);
+
+  const withMedia = await attachPrimaryMedia('souvenir', rows);
+
+  return {
+    products: withMedia.map((row) => {
+      const museum = museumById.get(row.museum_id)!;
+      return {
+        ...row,
+        museum_slug: museum.slug,
+        museum_name: museum.name,
+      };
+    }),
+    total: Number(total),
+  };
+}
+
 /** Lists published souvenir products of a published museum. */
 export async function listPublicMuseumProducts(
   museumId: string,
   limit: number,
   offset: number
-): Promise<ListPublicProductsResult> {
+): Promise<ListPublicProductsWithMediaResult> {
   const [museum] = await db
     .select({ id: museums.id })
     .from(museums)
@@ -764,8 +935,10 @@ export async function listPublicMuseumProducts(
     .limit(limit)
     .offset(offset);
 
+  const productsWithMedia = await attachPrimaryMedia('souvenir', rows);
+
   return {
-    products: rows,
+    products: productsWithMedia,
     total: Number(total),
   };
 }
@@ -773,7 +946,7 @@ export async function listPublicMuseumProducts(
 /** Gets a published souvenir product by ID. Also requires parent museum to be published. */
 export async function getPublicProductById(
   productId: string
-): Promise<PublicSouvenirProductItem> {
+): Promise<PublicSouvenirProductWithMediaItem> {
   const [product] = await db
     .select(publicSouvenirProductFields)
     .from(souvenirProducts)
@@ -794,7 +967,8 @@ export async function getPublicProductById(
     throw new NotFoundError('Product not found');
   }
 
-  return product;
+  const [productWithMedia] = await attachPrimaryMedia('souvenir', [product]);
+  return productWithMedia;
 }
 
 /** Lists available ticket types of a published museum. */

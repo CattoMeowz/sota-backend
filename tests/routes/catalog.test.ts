@@ -639,6 +639,11 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
                 (p) => p.museum_id === targetMuseumId
               );
             }
+            const museumIdsIn =
+              options.filters.in.museum_id ?? options.filters.in.museumId;
+            if (Array.isArray(museumIdsIn)) {
+              rows = rows.filter((p) => museumIdsIn.includes(p.museum_id));
+            }
             if (options.filters.eq.status) {
               rows = rows.filter(
                 (p) => p.status === options.filters.eq.status
@@ -689,6 +694,11 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
             if (options.filters.eq.entity_id) {
               rows = rows.filter(
                 (m) => m.entity_id === options.filters.eq.entity_id
+              );
+            }
+            if (Array.isArray(options.filters.in.entity_id)) {
+              rows = rows.filter((m) =>
+                options.filters.in.entity_id.includes(m.entity_id)
               );
             }
             if (options.filters.eq.id) {
@@ -1479,6 +1489,7 @@ describe('Phase 2 — Catalog Public Reads', () => {
           created_by: null,
           created_at: '2026-01-01T10:00:00.000Z',
           updated_at: '2026-01-01T10:00:00.000Z',
+          primary_media: null,
         });
       });
 
@@ -2744,6 +2755,198 @@ describe('Phase 2 — Catalog Public Reads', () => {
           status: 'published',
         })
       );
+    });
+
+    describe('GET /api/v1/products', () => {
+      const otherProductId = 'ca444444-4444-4444-8444-444444444444';
+
+      beforeEach(() => {
+        mockState.souvenirProducts.push(
+          fakeProduct({
+            id: otherProductId,
+            museumId: otherMuseumId,
+            name: 'Silk Bookmark',
+            sku: 'SKU-BOOK-01',
+            price: '40000.00',
+            stockQuantity: 30,
+            status: 'published',
+            createdAt: new Date('2026-01-02T10:00:00Z'),
+          })
+        );
+      });
+
+      it('returns published products from published museums with museum_slug, museum_name, and primary_media', async () => {
+        mockState.mediaAssets.push(
+          fakeMedia({
+            id: 'm1111111-1111-4111-8111-111111111111',
+            museumId,
+            entityType: 'souvenir',
+            entityId: productId1,
+            mediaType: 'image',
+            storageBucket: 'souvenir-media',
+            storagePath: `${museumId}/souvenir/${productId1}/secondary.jpg`,
+            mimeType: 'image/jpeg',
+            sortOrder: 0,
+            isPrimary: false,
+          }),
+          fakeMedia({
+            id: 'm2222222-2222-4222-8222-222222222222',
+            museumId,
+            entityType: 'souvenir',
+            entityId: productId1,
+            mediaType: 'image',
+            storageBucket: 'souvenir-media',
+            storagePath: `${museumId}/souvenir/${productId1}/primary.jpg`,
+            mimeType: 'image/jpeg',
+            sortOrder: 2,
+            isPrimary: true,
+          })
+        );
+
+        const res = await request(app).get('/api/v1/products');
+        expect(res.status).toBe(200);
+        expect(res.body.pagination).toEqual({ limit: 24, offset: 0, total: 2 });
+        expect(res.body.data.map((p: any) => p.id)).toEqual([otherProductId, productId1]);
+
+        expect(res.body.data[0]).toMatchObject({
+          id: otherProductId,
+          museum_slug: 'other-museum',
+          museum_name: 'Other Museum',
+          primary_media: null,
+        });
+        expect(res.body.data[1]).toMatchObject({
+          id: productId1,
+          museum_slug: 'louvre',
+          museum_name: 'Louvre',
+          primary_media: {
+            id: 'm2222222-2222-4222-8222-222222222222',
+            storage_bucket: 'souvenir-media',
+            storage_path: `${museumId}/souvenir/${productId1}/primary.jpg`,
+            mime_type: 'image/jpeg',
+            media_type: 'image',
+          },
+        });
+      });
+
+      it('filters by museum_id or museum_slug and supports pagination', async () => {
+        const byIdRes = await request(app).get(`/api/v1/products?museum_id=${museumId}`);
+        expect(byIdRes.status).toBe(200);
+        expect(byIdRes.body.pagination.total).toBe(1);
+        expect(byIdRes.body.data[0].id).toBe(productId1);
+
+        const bySlugRes = await request(app).get('/api/v1/products?museum_slug=other-museum');
+        expect(bySlugRes.status).toBe(200);
+        expect(bySlugRes.body.pagination.total).toBe(1);
+        expect(bySlugRes.body.data[0].id).toBe(otherProductId);
+
+        const draftFilterRes = await request(app).get('/api/v1/products?museum_slug=draft-museum');
+        expect(draftFilterRes.status).toBe(200);
+        expect(draftFilterRes.body.data).toEqual([]);
+        expect(draftFilterRes.body.pagination.total).toBe(0);
+
+        const pagedRes = await request(app).get('/api/v1/products?limit=1&offset=1');
+        expect(pagedRes.status).toBe(200);
+        expect(pagedRes.body.pagination).toEqual({ limit: 1, offset: 1, total: 2 });
+        expect(pagedRes.body.data).toHaveLength(1);
+        expect(pagedRes.body.data[0].id).toBe(productId1);
+      });
+
+      it('returns 400 validation_error for invalid museum_id or empty museum_slug', async () => {
+        const badUuid = await request(app).get('/api/v1/products?museum_id=not-uuid');
+        expect(badUuid.status).toBe(400);
+        expect(badUuid.body.error.code).toBe('validation_error');
+
+        const emptySlug = await request(app).get('/api/v1/products?museum_slug=');
+        expect(emptySlug.status).toBe(400);
+        expect(emptySlug.body.error.code).toBe('validation_error');
+      });
+    });
+
+    describe('primary_media embedding across catalog endpoints', () => {
+      it('attaches primary_media to museum detail, artifacts, and products endpoints', async () => {
+        const artifactId = 'aa111111-1111-4111-8111-111111111111';
+        mockState.artifacts.push(
+          fakeArtifact({
+            id: artifactId,
+            museumId,
+            name: 'Winged Victory',
+            inventoryCode: 'INV-WV-01',
+            status: 'published',
+          })
+        );
+
+        mockState.mediaAssets.push(
+          fakeMedia({
+            id: 'm3333333-3333-4333-8333-333333333333',
+            museumId,
+            entityType: 'artifact',
+            entityId: artifactId,
+            mediaType: 'image',
+            storageBucket: 'museum-media',
+            storagePath: `${museumId}/artifact/${artifactId}/sort2.jpg`,
+            mimeType: 'image/jpeg',
+            sortOrder: 2,
+            isPrimary: false,
+          }),
+          fakeMedia({
+            id: 'm4444444-4444-4444-8444-444444444444',
+            museumId,
+            entityType: 'artifact',
+            entityId: artifactId,
+            mediaType: 'image',
+            storageBucket: 'museum-media',
+            storagePath: `${museumId}/artifact/${artifactId}/sort0.jpg`,
+            mimeType: 'image/jpeg',
+            sortOrder: 0,
+            isPrimary: false,
+          }),
+          fakeMedia({
+            id: 'm5555555-5555-4555-8555-555555555555',
+            museumId,
+            entityType: 'souvenir',
+            entityId: productId1,
+            mediaType: 'image',
+            storageBucket: 'souvenir-media',
+            storagePath: `${museumId}/souvenir/${productId1}/prod.png`,
+            mimeType: 'image/png',
+            sortOrder: 0,
+            isPrimary: true,
+          })
+        );
+
+        const slugRes = await request(app).get('/api/v1/museums/louvre');
+        expect(slugRes.status).toBe(200);
+        expect(slugRes.body.data.artifacts[0].primary_media).toEqual({
+          id: 'm4444444-4444-4444-8444-444444444444',
+          storage_bucket: 'museum-media',
+          storage_path: `${museumId}/artifact/${artifactId}/sort0.jpg`,
+          mime_type: 'image/jpeg',
+          media_type: 'image',
+        });
+        expect(slugRes.body.data.souvenir_products[0].primary_media).toEqual({
+          id: 'm5555555-5555-4555-8555-555555555555',
+          storage_bucket: 'souvenir-media',
+          storage_path: `${museumId}/souvenir/${productId1}/prod.png`,
+          mime_type: 'image/png',
+          media_type: 'image',
+        });
+
+        const artifactsRes = await request(app).get(`/api/v1/museums/${museumId}/artifacts`);
+        expect(artifactsRes.status).toBe(200);
+        expect(artifactsRes.body.data[0].primary_media.id).toBe('m4444444-4444-4444-8444-444444444444');
+
+        const artifactDetailRes = await request(app).get(`/api/v1/artifacts/${artifactId}`);
+        expect(artifactDetailRes.status).toBe(200);
+        expect(artifactDetailRes.body.data.primary_media.id).toBe('m4444444-4444-4444-8444-444444444444');
+
+        const museumProductsRes = await request(app).get(`/api/v1/museums/${museumId}/products`);
+        expect(museumProductsRes.status).toBe(200);
+        expect(museumProductsRes.body.data[0].primary_media.id).toBe('m5555555-5555-4555-8555-555555555555');
+
+        const productDetailRes = await request(app).get(`/api/v1/products/${productId1}`);
+        expect(productDetailRes.status).toBe(200);
+        expect(productDetailRes.body.data.primary_media.id).toBe('m5555555-5555-4555-8555-555555555555');
+      });
     });
 
     describe('GET /api/v1/museums/:museumId/products', () => {

@@ -72,6 +72,8 @@ export interface FormattedShopOrder {
   shippingAddress: string;
   shipping_city: string | null;
   shippingCity: string | null;
+  completed_at: Date | null;
+  completedAt: Date | null;
   created_at: Date;
   createdAt: Date;
   updated_at: Date;
@@ -152,6 +154,8 @@ function formatShopOrder(
     shippingAddress: order.shippingAddress ?? order.shipping_address,
     shipping_city: order.shippingCity ?? order.shipping_city ?? null,
     shippingCity: order.shippingCity ?? order.shipping_city ?? null,
+    completed_at: order.completedAt ?? order.completed_at ?? null,
+    completedAt: order.completedAt ?? order.completed_at ?? null,
     created_at: order.createdAt ?? order.created_at,
     createdAt: order.createdAt ?? order.created_at,
     updated_at: order.updatedAt ?? order.updated_at,
@@ -630,6 +634,7 @@ export async function listAdminMuseumShopOrders(
 
 /**
  * Updates fulfillment status of a shop order: confirmed -> shipped -> completed.
+ * Sets `completed_at` when transitioning to `completed`.
  */
 export async function updateShopOrderFulfillment(
   userId: string,
@@ -659,9 +664,14 @@ export async function updateShopOrderFulfillment(
     );
   }
 
+  const updateValues =
+    newStatus === 'completed'
+      ? { status: newStatus, completedAt: new Date() }
+      : { status: newStatus };
+
   const [updated] = await db
     .update(shopOrders)
-    .set({ status: newStatus })
+    .set(updateValues)
     .where(and(eq(shopOrders.id, orderId), eq(shopOrders.status, validFrom)))
     .returning();
 
