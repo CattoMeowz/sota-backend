@@ -444,24 +444,74 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
         .send({ product_id: scarceProd.id, quantity: 1 });
       expect(addCart2Scarce.status).toBe(201);
 
-      const [res1, res2] = await Promise.all([
-        request(ctx.app)
+      // Hold FOR UPDATE on the target products until both checkouts are blocked in Postgres
+      let markLockHeld!: () => void;
+      const lockHeld = new Promise<void>((resolve) => {
+        markLockHeld = resolve;
+      });
+      let releaseHolder!: () => void;
+      const holderReleased = new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+
+      const holderPromise = ctx.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT id FROM public.souvenir_products WHERE id IN (${plentyProd.id}::uuid, ${scarceProd.id}::uuid) ORDER BY id FOR UPDATE`
+        );
+        markLockHeld();
+        await holderReleased;
+      });
+
+      let res1: request.Response;
+      let res2: request.Response;
+      try {
+        await lockHeld;
+
+        const checkout1Promise = request(ctx.app)
           .post(`/api/v1/carts/${failCartId}/checkout`)
           .set('Authorization', `Bearer ${buyer1.token}`)
           .send({
             shipping_name: 'Buyer One',
             shipping_phone: '0900000001',
             shipping_address: '100 Main St',
-          }),
-        request(ctx.app)
+          });
+        const checkout2Promise = request(ctx.app)
           .post(`/api/v1/carts/${cart2Id}/checkout`)
           .set('Authorization', `Bearer ${buyer2.token}`)
           .send({
             shipping_name: 'Buyer Two',
             shipping_phone: '0900000002',
             shipping_address: '200 Second St',
-          }),
-      ]);
+          });
+
+        const deadline = Date.now() + 3000;
+        let blockedCount = 0;
+        while (Date.now() < deadline) {
+          const rows = await ctx.db.execute(sql`
+            SELECT count(*)::int AS blocked
+            FROM pg_stat_activity
+            WHERE pid <> pg_backend_pid()
+              AND state = 'active'
+              AND wait_event_type = 'Lock'
+              AND query ILIKE '%souvenir_products%'
+          `);
+          blockedCount = Number(
+            (rows[0] as { blocked?: number } | undefined)?.blocked ?? 0
+          );
+          if (blockedCount >= 2) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        expect(blockedCount).toBe(2);
+
+        releaseHolder();
+        await holderPromise;
+        [res1, res2] = await Promise.all([checkout1Promise, checkout2Promise]);
+      } finally {
+        releaseHolder();
+        await holderPromise.catch(() => {});
+      }
 
       const statuses = [res1.status, res2.status].sort();
       expect(statuses).toEqual([201, 400]);
