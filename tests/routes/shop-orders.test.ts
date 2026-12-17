@@ -1,7 +1,11 @@
 import request from 'supertest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTableName } from 'drizzle-orm';
 import { createApp } from '../../src/app';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 interface MuseumRecord {
   id: string;
@@ -362,6 +366,9 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           }
           if (values.status) {
             order.status = values.status;
+          }
+          if (values.completedAt) {
+            order.completedAt = values.completedAt;
           }
           order.updatedAt = new Date();
           mockState.shopOrders.set(targetId, order);
@@ -1731,7 +1738,24 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
       expect(mockState.shopOrders.get(testOrderId)!.status).toBe('shipped');
     });
 
-    it('successfully transitions from shipped to completed', async () => {
+    it('transitions shipped orders to completed while delivery reporting is disabled', async () => {
+      vi.stubEnv('SHOP_DELIVERY_REPORT_ENABLED', 'false');
+      seedShopOrder({
+        id: testOrderId,
+        userId: validUserId,
+        museumId: validMuseumId,
+        status: 'shipped',
+      });
+      const res = await request(app)
+        .patch(`/api/v1/admin/shop-orders/${testOrderId}/fulfillment`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'completed' });
+      expect(res.status).toBe(200);
+      expect(mockState.shopOrders.get(testOrderId)!.completedAt).toBeUndefined();
+    });
+
+    it('records the completion timestamp once when delivery reporting is enabled', async () => {
+      vi.stubEnv('SHOP_DELIVERY_REPORT_ENABLED', 'true');
       seedShopOrder({
         id: testOrderId,
         userId: validUserId,
@@ -1748,6 +1772,16 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
       expect(res.body.data.id).toBe(testOrderId);
       expect(res.body.data.status).toBe('completed');
       expect(mockState.shopOrders.get(testOrderId)!.status).toBe('completed');
+      const completedAt = mockState.shopOrders.get(testOrderId)!.completedAt;
+      expect(completedAt).toBeInstanceOf(Date);
+
+      const repeat = await request(app)
+        .patch(`/api/v1/admin/shop-orders/${testOrderId}/fulfillment`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'completed' });
+      expect(repeat.status).toBe(400);
+      expect(repeat.body.error.code).toBe('invalid_transition');
+      expect(mockState.shopOrders.get(testOrderId)!.completedAt).toEqual(completedAt);
     });
 
     it('allows super admin to update fulfillment status', async () => {

@@ -584,6 +584,10 @@ describe('Admin Museum Stats API', () => {
         .set('Authorization', `Bearer ${adminToken}`);
 
       expect(singleDayRes.status).toBe(200);
+      expect(singleDayRes.body.data.hourly).toHaveLength(24);
+      expect(singleDayRes.body.data.hourly[0]).toEqual({ hour: 0, tickets_sold: 1, ticket_revenue: '40000.00' });
+      expect(singleDayRes.body.data.hourly[1]).toEqual({ hour: 1, tickets_sold: 0, ticket_revenue: '0.00' });
+      expect(singleDayRes.body.data.hourly[23]).toEqual({ hour: 23, tickets_sold: 3, ticket_revenue: '120000.00' });
       expect(singleDayRes.body.data.summary).toEqual({
         tickets_sold: 4,
         ticket_orders_paid: 2,

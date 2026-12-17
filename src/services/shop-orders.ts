@@ -1,4 +1,5 @@
 import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { env } from '../config/env';
 import { db } from '../db';
 import {
   cartItems,
@@ -6,10 +7,11 @@ import {
   museums,
   shopInvoices,
   shopOrderItems,
-  shopOrders,
+  shopOrders as shopOrdersWithCompletion,
   souvenirProducts,
   users,
 } from '../db/schema';
+import { shopOrdersWithoutCompletion as shopOrders } from '../db/schema/shop-orders';
 import { canManageMuseum } from '../lib/auth';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../lib/errors';
 import { nextInvoiceNumber } from '../lib/invoice';
@@ -598,11 +600,17 @@ export async function updateShopOrderFulfillment(
     );
   }
 
-  const [updated] = await db
-    .update(shopOrders)
-    .set({ status: newStatus })
-    .where(and(eq(shopOrders.id, orderId), eq(shopOrders.status, validFrom)))
-    .returning();
+  const [updated] = newStatus === 'completed' && env.shopDeliveryReportEnabled
+    ? await db
+      .update(shopOrdersWithCompletion)
+      .set({ status: newStatus, completedAt: new Date() })
+      .where(and(eq(shopOrdersWithCompletion.id, orderId), eq(shopOrdersWithCompletion.status, validFrom)))
+      .returning()
+    : await db
+      .update(shopOrders)
+      .set({ status: newStatus })
+      .where(and(eq(shopOrders.id, orderId), eq(shopOrders.status, validFrom)))
+      .returning();
 
   if (!updated) {
     throw new BadRequestError(

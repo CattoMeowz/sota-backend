@@ -1,5 +1,5 @@
 import path from 'path';
-import { and, asc, count, desc, eq, ne } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ne, sql } from 'drizzle-orm';
 import { env } from '../config/env';
 import { db } from '../db';
 import { artifacts, mediaAssets, museums, souvenirProducts } from '../db/schema';
@@ -212,8 +212,21 @@ export async function listAdminMedia(
     .where(whereCondition);
 
   const media = await db
-    .select(mediaAssetFields)
+    .select({
+      ...mediaAssetFields,
+      entity_name: sql<string | null>`coalesce(${artifacts.name}, ${souvenirProducts.name})`,
+    })
     .from(mediaAssets)
+    .leftJoin(artifacts, and(
+      eq(mediaAssets.entityType, 'artifact'),
+      eq(mediaAssets.entityId, artifacts.id),
+      eq(mediaAssets.museumId, artifacts.museumId)
+    ))
+    .leftJoin(souvenirProducts, and(
+      eq(mediaAssets.entityType, 'souvenir'),
+      eq(mediaAssets.entityId, souvenirProducts.id),
+      eq(mediaAssets.museumId, souvenirProducts.museumId)
+    ))
     .where(whereCondition)
     .orderBy(
       asc(mediaAssets.sortOrder),

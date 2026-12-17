@@ -96,6 +96,13 @@ export const adminStatsQuerySchema = z.object({
 
 export type AdminStatsQuery = z.infer<typeof adminStatsQuerySchema>;
 
+export const adminStatsReportQuerySchema = paginationQuerySchema.extend({
+  ...adminStatsQuerySchema.shape,
+  kind: z.enum(['ticket', 'shop']).default('ticket'),
+});
+
+export type AdminStatsReportQuery = z.infer<typeof adminStatsReportQuerySchema>;
+
 export const timeSlotSchema = z.enum(TICKET_TIME_SLOTS);
 
 export const positiveIntSchema = z

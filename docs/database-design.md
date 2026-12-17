@@ -89,6 +89,8 @@ erDiagram
 
 **`shop_orders`** — `id`; `user_id` FK `users(id)` restrict; `museum_id` FK `museums(id)` restrict; `status` default `pending`; `payment_status` default `unpaid`; `subtotal` `CHECK (subtotal >= 0)`; `shipping_fee` default 0 `CHECK (shipping_fee >= 0)`; `total_amount` generated always as `(subtotal + shipping_fee)` stored; `currency`; `shipping_name`; `shipping_phone`; `shipping_address`; `shipping_city` (nullable); timestamps.
 
+With `SHOP_DELIVERY_REPORT_ENABLED=true`, Express records `completed_at` (nullable timestamptz) when an order first transitions to `completed`. Legacy orders without a verified completion keep a null timestamp. A partial index on `(museum_id, completed_at DESC)` supports delivered-order reporting. Migration 0002 also supports databases where this nullable timestamptz column was provisioned manually.
+
 **`shop_order_items`** — `id`; `order_id` FK `shop_orders(id)` cascade; `product_id` FK `souvenir_products(id)` restrict; `product_name` snapshot; `unit_price` `CHECK (unit_price >= 0)`; `quantity` `CHECK (quantity > 0)`; `line_total` generated always as `(unit_price * quantity)` stored; timestamps.
 
 **`shop_invoices`** — `id`; `order_id` uuid unique FK `shop_orders(id)` restrict; `invoice_number` unique; `issued_at`; `billing_name`; `billing_email`; `total_amount`; `currency`.

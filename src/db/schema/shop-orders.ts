@@ -1,5 +1,5 @@
 import { sql, type SQL } from 'drizzle-orm';
-import { check, index, pgTable, text, uuid } from 'drizzle-orm/pg-core';
+import { check, index, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import {
   currencyCheck,
   currencyColumn,
@@ -10,9 +10,8 @@ import { paymentStatusEnum, shopOrderStatusEnum } from './enums';
 import { museums } from './museums';
 import { users } from './users';
 
-export const shopOrders = pgTable(
-  'shop_orders',
-  {
+function shopOrderColumns() {
+  return {
     id: uuid('id').defaultRandom().primaryKey(),
     userId: uuid('user_id')
       .notNull()
@@ -35,6 +34,17 @@ export const shopOrders = pgTable(
     shippingAddress: text('shipping_address').notNull(),
     shippingCity: text('shipping_city'),
     ...timestamps(),
+  };
+}
+
+// Keep checkout and fulfillment usable while the completion migration is deferred.
+export const shopOrdersWithoutCompletion = pgTable('shop_orders', shopOrderColumns());
+
+export const shopOrders = pgTable(
+  'shop_orders',
+  {
+    ...shopOrderColumns(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
   },
   (t) => [
     check('shop_orders_subtotal_check', sql`${t.subtotal} >= 0`),
@@ -44,6 +54,9 @@ export const shopOrders = pgTable(
       t.userId,
       t.createdAt.desc()
     ),
+    index('shop_orders_museum_id_completed_at_idx')
+      .on(t.museumId, t.completedAt.desc())
+      .where(sql`${t.completedAt} is not null`),
     index('shop_orders_museum_id_created_at_idx').on(
       t.museumId,
       t.createdAt.desc()

@@ -13,6 +13,6 @@ export * from './ticket-order-items';
 export * from './ticket-invoices';
 export * from './carts';
 export * from './cart-items';
-export * from './shop-orders';
+export { shopOrders } from './shop-orders';
 export * from './shop-order-items';
 export * from './shop-invoices';
