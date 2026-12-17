@@ -1,5 +1,6 @@
 import request from 'supertest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHmac, randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTableName } from 'drizzle-orm';
 import { createApp } from '../../src/app';
 
@@ -201,6 +202,9 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
         return o ? [o] : [];
       }
       let list = Array.from(mockState.shopOrders.values());
+      if (filters.eq.vnpay_cart_id) {
+        list = list.filter((order) => order.vnpayCartId === filters.eq.vnpay_cart_id);
+      }
       const uidFilter = filters.eq.userId ?? filters.eq.user_id;
       if (uidFilter) {
         list = list.filter((o) => (o.userId ?? o.user_id) === uidFilter);
@@ -272,7 +276,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           for (const item of vals) {
             const now = new Date();
             const id =
-              item.id ?? `id-${Math.random().toString(36).slice(2, 10)}`;
+              item.id ?? randomUUID();
             const record = {
               ...item,
               id,
@@ -361,12 +365,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           if (statusCondition && order.status !== statusCondition) {
             return { returning: vi.fn(async () => []) };
           }
-          if (values.status) {
-            order.status = values.status;
-          }
-          if ('completedAt' in values) {
-            order.completedAt = values.completedAt;
-          }
+          Object.assign(order, values);
           order.updatedAt = new Date();
           mockState.shopOrders.set(targetId, order);
           return {
@@ -1041,6 +1040,67 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
     expect(res.body.error?.code).toBe('internal_error');
   });
 });
+
+  describe('VNPay Sandbox checkout and IPN', () => {
+    const secret = 'sandbox-fixture-only';
+    const merchant = 'TESTSIM1';
+    const startSandbox = (total = '380000.00') => request(app)
+      .post(`/api/v1/carts/${validCartId}/vnpay-checkout`)
+      .set('Authorization', `Bearer ${validToken}`)
+      .send({ ...validCheckoutBody, expected_total: total });
+
+    function ipn(orderId: string, { amount = '38000000', response = '00', status = '00', valid = true } = {}) {
+      const fields: Record<string, string> = {
+        vnp_Amount: amount, vnp_ResponseCode: response, vnp_TransactionStatus: status,
+        vnp_TmnCode: merchant, vnp_TxnRef: orderId.replaceAll('-', ''), vnp_TransactionNo: '12345678',
+      };
+      const plain = Object.keys(fields).sort().map((key) => `${key}=${fields[key]}`).join('&');
+      fields.vnp_SecureHash = createHmac('sha512', valid ? secret : 'different-fixture').update(plain).digest('hex');
+      return request(app).get('/api/v1/payments/vnpay/ipn').query(fields);
+    }
+
+    beforeEach(() => {
+      vi.stubEnv('VNPAY_SANDBOX_TMN_CODE', merchant);
+      vi.stubEnv('VNPAY_SANDBOX_HASH_SECRET', secret);
+      vi.stubEnv('VNPAY_SANDBOX_RETURN_URL', 'https://frontend.example/gio-hang/ket-qua-vnpay');
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('reserves once, defers the invoice, and only confirms a matching signed notification', async () => {
+      const initiated = await startSandbox();
+      expect(initiated.status).toBe(201);
+      const { order_id: orderId, payment_url: paymentUrl } = initiated.body.data;
+      const gateway = new URL(paymentUrl);
+      expect(gateway.origin).toBe('https://sandbox.vnpayment.vn');
+      expect(gateway.searchParams.get('vnp_Amount')).toBe('38000000');
+      expect(gateway.searchParams.get('vnp_SecureHash')).toMatch(/^[0-9a-f]{128}$/);
+      expect(mockState.shopOrders.get(orderId)).toMatchObject({ status: 'pending', paymentStatus: 'unpaid' });
+      expect(mockState.shopInvoices.size).toBe(0);
+      expect((await startSandbox()).body.data.order_id).toBe(orderId);
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(8);
+
+      expect((await ipn(orderId, { valid: false })).body.RspCode).toBe('97');
+      expect((await ipn(orderId, { amount: '100000' })).body.RspCode).toBe('04');
+      expect((await ipn(orderId, { status: '01' })).body.RspCode).toBe('99');
+      expect(mockState.shopInvoices.size).toBe(0);
+      expect((await ipn(orderId)).body.RspCode).toBe('00');
+      expect((await ipn(orderId)).body.RspCode).toBe('02');
+      expect(mockState.shopOrders.get(orderId)).toMatchObject({ status: 'confirmed', paymentStatus: 'paid', vnpayTransactionNo: '12345678' });
+      expect(mockState.shopInvoices.size).toBe(1);
+    });
+
+    it('rejects a changed total and releases stock once on a verified failed payment', async () => {
+      expect((await startSandbox('30000.00')).body.error.code).toBe('price_changed');
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(10);
+      const { body } = await startSandbox();
+      const orderId = body.data.order_id;
+      expect((await ipn(orderId, { response: '24', status: '02' })).body.RspCode).toBe('00');
+      expect((await ipn(orderId, { response: '24', status: '02' })).body.RspCode).toBe('02');
+      expect(mockState.shopOrders.get(orderId)).toMatchObject({ status: 'cancelled', paymentStatus: 'failed' });
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(10);
+      expect(mockState.shopInvoices.size).toBe(0);
+    });
+  });
 
   describe('GET /api/v1/shop-orders (Phase 4.2 - User Orders)', () => {
     it('returns 401 when unauthenticated', async () => {

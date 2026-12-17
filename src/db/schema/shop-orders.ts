@@ -9,6 +9,7 @@ import {
 import { paymentStatusEnum, shopOrderStatusEnum } from './enums';
 import { museums } from './museums';
 import { users } from './users';
+import { carts } from './carts';
 
 export const shopOrders = pgTable(
   'shop_orders',
@@ -24,6 +25,10 @@ export const shopOrders = pgTable(
     paymentStatus: paymentStatusEnum('payment_status')
       .default('unpaid')
       .notNull(),
+    vnpayCartId: uuid('vnpay_cart_id').unique().references(() => carts.id, { onDelete: 'restrict' }),
+    vnpayExpiresAt: timestamp('vnpay_expires_at', { withTimezone: true }),
+    vnpayBillingEmail: text('vnpay_billing_email'),
+    vnpayTransactionNo: text('vnpay_transaction_no').unique(),
     subtotal: moneyColumn('subtotal').notNull(),
     shippingFee: moneyColumn('shipping_fee').default('0').notNull(),
     totalAmount: moneyColumn('total_amount')

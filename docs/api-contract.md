@@ -150,9 +150,14 @@ No direct POST/PATCH/DELETE on invoices or order totals.
 | POST | `/api/v1/carts/:cartId/checkout` | authenticated | Body: `{shipping_name, shipping_phone, shipping_address, shipping_city?}`. Locks cart & products, re-checks published status/stock using current product prices, applies server-side flat `shipping_fee` of 30,000 VND (`30000.00`), decrements stock, runs fake payment (`confirmed`/`paid`), creates `SHP-` invoice, marks cart `converted`. |
 | GET | `/api/v1/shop-orders` | authenticated | Own shop orders (`limit`, `offset`) |
 | GET | `/api/v1/shop-orders/:id` | owner / museum admin | Order detail with items and invoice |
+| POST | `/api/v1/carts/:cartId/vnpay-checkout` | authenticated cart owner | Same shipping fields as simulation checkout, plus `expected_total` (VND decimal string ending in optional `.00`). Express recalculates the amount and rejects a stale total. Returns `{order_id, payment_url}` on the sandbox host. |
+| GET | `/api/v1/shop-orders/:id/vnpay-link` | order owner | Reissues the URL for the same unpaid, unexpired sandbox order. |
+| GET | `/api/v1/payments/vnpay/ipn` | verified VNPay HMAC | Returns VNPay's `{RspCode, Message}` response. Checks merchant, reference, amount and final result before a transactional update. The browser return is read-only. |
 | POST | `/api/v1/shop-orders/:id/cancel` | owner / museum admin | Allowed while `confirmed` and before `shipped`. Sets `cancelled` and restores `stock_quantity`; no refund. |
 | GET | `/api/v1/admin/museums/:museumId/shop-orders` | admin | Fulfillment queue for managed museum (filterable by `status`) |
 | PATCH | `/api/v1/admin/shop-orders/:id/fulfillment` | admin | Body: `{status: "shipped" \| "completed"}`. Allows `confirmed → shipped → completed`; sets `completed_at` when transitioning to `completed`. |
+
+Shop orders expose `payment_method` (`simulation` by default, or `vnpay_sandbox`) and nullable `payment_expires_at`. Pending sandbox orders have no invoice. Status remains pending if the browser returns before IPN.
 
 `POST /api/v1/carts/:cartId/checkout` error codes: `cart_not_found`, `cart_not_active`, `cart_empty`, `product_unavailable`, `out_of_stock`.
 
@@ -193,4 +198,4 @@ Both routes may return `validation_error`, `invalid_date_range` (400), `not_muse
 
 ## 11. Not provided
 
-No endpoints for role/membership provisioning, real payments or webhooks, refunds, audit logs, account deletion, capacity checks, configurable slots, multi-museum carts/orders, per-person QR codes, search, or notifications. Catalog rows are never deleted, only archived; invoices are never modified.
+No endpoints for role/membership provisioning, production payments, refunds, audit logs, account deletion, capacity checks, configurable slots, multi-museum carts/orders, per-person QR codes, search, or notifications. Catalog rows are never deleted, only archived; invoices are never modified.

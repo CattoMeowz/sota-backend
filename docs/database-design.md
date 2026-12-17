@@ -1,6 +1,6 @@
 # Database Design (Demo) — Museum Management System
 
-Postgres (Supabase-hosted) + Drizzle ORM demo using a traditional **application-first** Express.js + TypeScript backend, with Supabase used for data storage, Auth, and Storage. Not production: fake payments, VND only, no refunds, no audit log, no account deletion.
+Postgres (Supabase-hosted) + Drizzle ORM demo using a traditional **application-first** Express.js + TypeScript backend, with Supabase used for data storage, Auth, and Storage. Payment options are simulation and VNPay Sandbox for shop orders, in VND only.
 
 ## 1. Rules
 
@@ -92,6 +92,8 @@ erDiagram
 **`shop_order_items`** — `id`; `order_id` FK `shop_orders(id)` cascade; `product_id` FK `souvenir_products(id)` restrict; `product_name` snapshot; `unit_price` `CHECK (unit_price >= 0)`; `quantity` `CHECK (quantity > 0)`; `line_total` generated always as `(unit_price * quantity)` stored; timestamps.
 
 **`shop_invoices`** — `id`; `order_id` uuid unique FK `shop_orders(id)` restrict; `invoice_number` unique; `issued_at`; `billing_name`; `billing_email`; `total_amount`; `currency`.
+
+Sandbox shop orders additionally keep a unique `vnpay_cart_id`, a payment expiry, billing email for deferred invoicing and a unique gateway transaction number after success. The checkout transaction reserves stock and leaves the order pending/unpaid. A final verified IPN confirms and invoices the order or cancels it and returns the reservation. Repeated callbacks cannot repeat those changes. A local expiry alone does not release stock, because it cannot establish the gateway outcome. Use sandbox-only inventory and reconcile missing IPNs before restoring a reservation.
 
 ## 6. Indexes and constraints
 

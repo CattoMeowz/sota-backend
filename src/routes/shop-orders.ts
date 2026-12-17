@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import { sendCreated, sendPaginated, sendSuccess } from '../lib/response';
 import {
@@ -9,6 +10,9 @@ import {
   type PaginationQuery,
 } from '../lib/validation';
 import { requireAuth } from '../middleware/auth';
+import { AppError, BadRequestError } from '../lib/errors';
+import { parseMoneyToMinorUnits } from '../lib/money';
+import { buildVnpayUrl, verifyVnpayIpn, vnpayConfig, VNPAY_WINDOW_MS } from '../lib/vnpay';
 import { getValidated, validate } from '../middleware/validate';
 import {
   cancelShopOrder,
@@ -17,6 +21,9 @@ import {
   listAdminMuseumShopOrders,
   listUserShopOrders,
   updateShopOrderFulfillment,
+  applyVnpayIpn,
+  prepareVnpayCheckout,
+  type FormattedShopOrder,
 } from '../services/shop-orders';
 
 export const shopOrdersRouter = Router();
@@ -38,6 +45,23 @@ const checkoutBodySchema = z
 
 type CheckoutParams = z.infer<typeof checkoutParamsSchema>;
 type CheckoutBody = z.infer<typeof checkoutBodySchema>;
+const vnpayBodySchema = checkoutBodySchema.extend({
+  expected_total: z.string().regex(/^[1-9]\d{0,9}(?:\.00)?$/),
+});
+type VnpayBody = z.infer<typeof vnpayBodySchema>;
+
+function sandboxLink(req: Request, order: FormattedShopOrder, config: NonNullable<ReturnType<typeof vnpayConfig>>) {
+  const ip = req.ip ?? req.socket.remoteAddress ?? '';
+  if (!isIP(ip)) throw new BadRequestError('Cannot determine client address', 'invalid_ip');
+  const expiresAt = order.payment_expires_at;
+  if (!expiresAt || expiresAt <= new Date() || order.payment_status !== 'unpaid') {
+    throw new BadRequestError('Payment session is not active', 'vnpay_not_active');
+  }
+  return buildVnpayUrl(config, {
+    orderId: order.id, total: order.total_amount, ip, expiresAt,
+    createdAt: new Date(expiresAt.getTime() - VNPAY_WINDOW_MS),
+  });
+}
 
 const adminShopOrdersQuerySchema = paginationQuerySchema.extend({
   status: z
@@ -73,6 +97,62 @@ shopOrdersRouter.post(
     sendCreated(res, result);
   }
 );
+
+shopOrdersRouter.post(
+  '/carts/:cartId/vnpay-checkout',
+  requireAuth,
+  validate({ params: checkoutParamsSchema, body: vnpayBodySchema }),
+  async (req, res) => {
+    const config = vnpayConfig();
+    if (!config) throw new AppError(503, 'vnpay_unavailable', 'VNPay Sandbox is not configured');
+    const { params, body: { expected_total, ...shipping } } = getValidated<VnpayBody, unknown, CheckoutParams>(req);
+    const ip = req.ip ?? req.socket.remoteAddress ?? '';
+    if (!isIP(ip)) throw new BadRequestError('Cannot determine client address', 'invalid_ip');
+    const order = await prepareVnpayCheckout({
+      cartId: params.cartId, userId: req.auth!.userId, userEmail: req.auth!.email ?? null, ...shipping,
+    }, {
+      expiresAt: new Date(Date.now() + VNPAY_WINDOW_MS),
+      expectedAmount: parseMoneyToMinorUnits(expected_total),
+    });
+    res.set('Cache-Control', 'no-store');
+    sendCreated(res, {
+      order_id: order.id,
+      payment_url: sandboxLink(req, order, config),
+    });
+  },
+);
+
+shopOrdersRouter.get(
+  '/shop-orders/:id/vnpay-link',
+  requireAuth,
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    const config = vnpayConfig();
+    if (!config) throw new AppError(503, 'vnpay_unavailable', 'VNPay Sandbox is not configured');
+    const { id } = getValidated<unknown, unknown, { id: string }>(req).params;
+    const userId = req.auth!.userId;
+    const { order } = await getShopOrderById(userId, id);
+    if (order.user_id !== userId || order.payment_method !== 'vnpay_sandbox') {
+      throw new AppError(404, 'order_not_found', 'Sandbox order not found');
+    }
+    res.set('Cache-Control', 'no-store');
+    sendSuccess(res, { payment_url: sandboxLink(req, order, config) });
+  },
+);
+
+shopOrdersRouter.get('/payments/vnpay/ipn', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const config = vnpayConfig();
+  if (!config) return res.json({ RspCode: '99', Message: 'Unavailable' });
+  const event = verifyVnpayIpn(req.query, config);
+  if (!event) return res.json({ RspCode: '97', Message: 'Invalid signature or payload' });
+  try {
+    const code = await applyVnpayIpn(event);
+    return res.json({ RspCode: code, Message: code === '00' ? 'Confirm Success' : 'Order not updated' });
+  } catch {
+    return res.json({ RspCode: '99', Message: 'Unable to update order' });
+  }
+});
 
 shopOrdersRouter.get(
   '/shop-orders',

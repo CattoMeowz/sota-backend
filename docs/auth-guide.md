@@ -40,7 +40,7 @@ How authentication and authorization work in the **application-first** Express b
 - **Calling Express:** attach `Authorization: Bearer <session.access_token>` to authenticated requests against Express (`/api/v1/*`). On `401`, refresh session or sign out and redirect to login.
 - **Role-aware UI:** call `GET /api/v1/me` to fetch `roles` and active `managed_museums` on login/focus/reload. Route guards are UX only; Express enforces actual permissions and returns `403` when denied.
 - **Admin UI is scoped to a museum.** Pick the museum first, then call museum-scoped `/api/v1/admin/...` endpoints.
-- **Fake payment is server-side.** The client calls the checkout/purchase endpoint and renders the returned order + invoice.
+- **Checkout is server-side.** Simulation returns an order and invoice. Sandbox checkout signs a gateway URL on the backend and confirms an order only from a verified VNPay IPN. The owner reads results through the authenticated order endpoint.
 
 ## 5. Typical flows
 

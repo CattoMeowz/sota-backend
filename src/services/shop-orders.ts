@@ -14,6 +14,7 @@ import { canManageMuseum } from '../lib/auth';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../lib/errors';
 import { nextInvoiceNumber } from '../lib/invoice';
 import { formatMinorUnitsAsMoney, parseMoneyToMinorUnits } from '../lib/money';
+import type { verifyVnpayIpn } from '../lib/vnpay';
 
 export const FLAT_SHIPPING_FEE = '30000.00';
 
@@ -55,6 +56,8 @@ export interface FormattedShopOrder {
   status: string;
   payment_status: string;
   paymentStatus: string;
+  payment_method: 'simulation' | 'vnpay_sandbox';
+  payment_expires_at: Date | null;
   subtotal: string;
   shipping_fee: string;
   shippingFee: string;
@@ -135,6 +138,8 @@ function formatShopOrder(
     status: order.status,
     payment_status: order.paymentStatus ?? order.payment_status,
     paymentStatus: order.paymentStatus ?? order.payment_status,
+    payment_method: order.vnpayCartId ? 'vnpay_sandbox' : 'simulation',
+    payment_expires_at: order.vnpayExpiresAt ?? null,
     subtotal: order.subtotal,
     shipping_fee: order.shippingFee ?? order.shipping_fee,
     shippingFee: order.shippingFee ?? order.shipping_fee,
@@ -181,9 +186,21 @@ function formatShopInvoice(invoice: any): FormattedShopInvoice {
 /**
  * Executes cart checkout in a single database transaction.
  */
-export async function checkoutCart(
-  input: CheckoutCartInput
-): Promise<CheckoutCartResult> {
+export async function checkoutCart(input: CheckoutCartInput): Promise<CheckoutCartResult> {
+  const { order, items, invoice } = await prepareCheckout(input);
+  if (!invoice) throw new Error('Simulation checkout did not issue an invoice');
+  return { order, items, invoice };
+}
+
+export async function prepareVnpayCheckout(input: CheckoutCartInput, payment: { expiresAt: Date; expectedAmount: bigint }) {
+  const { order } = await prepareCheckout(input, payment);
+  return order;
+}
+
+async function prepareCheckout(
+  input: CheckoutCartInput,
+  payment?: { expiresAt: Date; expectedAmount: bigint },
+) {
   const {
     cartId,
     userId,
@@ -210,6 +227,13 @@ export async function checkoutCart(
       throw new ForbiddenError('Forbidden', 'forbidden');
     }
     if (cart.status !== 'active') {
+      if (payment && cart.status === 'converted') {
+        const [existing] = await tx.select().from(shopOrders).where(eq(shopOrders.vnpayCartId, cart.id)).limit(1);
+        if (existing && existing.status === 'pending' && existing.vnpayExpiresAt && existing.vnpayExpiresAt > new Date() &&
+            parseMoneyToMinorUnits(existing.totalAmount) === payment.expectedAmount) {
+          return { order: formatShopOrder(existing), items: [], invoice: null };
+        }
+      }
       throw new BadRequestError('Cart is not active', 'cart_not_active');
     }
 
@@ -283,7 +307,15 @@ export async function checkoutCart(
       };
     });
 
-    // 6. Conditionally decrement stock
+    const subtotal = formatMinorUnitsAsMoney(subtotalMinorUnits);
+    const shippingFee = FLAT_SHIPPING_FEE;
+    const totalMinorUnits = subtotalMinorUnits + parseMoneyToMinorUnits(shippingFee);
+    if (payment && payment.expectedAmount !== totalMinorUnits) {
+      throw new BadRequestError('Cart total changed', 'price_changed');
+    }
+    const calculatedTotalAmount = formatMinorUnitsAsMoney(totalMinorUnits);
+
+    // Reserve stock for VNPay orders; simulation orders complete immediately.
     for (const item of items) {
       const updated = await tx
         .update(souvenirProducts)
@@ -301,21 +333,15 @@ export async function checkoutCart(
       }
     }
 
-    // 7. Calculate amounts
-    const subtotal = formatMinorUnitsAsMoney(subtotalMinorUnits);
-    const shippingFee = FLAT_SHIPPING_FEE;
-    const totalMinorUnits =
-      subtotalMinorUnits + parseMoneyToMinorUnits(shippingFee);
-    const calculatedTotalAmount = formatMinorUnitsAsMoney(totalMinorUnits);
-
     // 8. Create shop order
     const [order] = await tx
       .insert(shopOrders)
       .values({
         userId,
         museumId: cart.museumId,
-        status: 'confirmed',
-        paymentStatus: 'paid',
+        status: payment ? 'pending' : 'confirmed',
+        paymentStatus: payment ? 'unpaid' : 'paid',
+        ...(payment ? { vnpayCartId: cart.id, vnpayExpiresAt: payment.expiresAt, vnpayBillingEmail: userEmail ?? '' } : {}),
         subtotal,
         shippingFee,
         currency: 'VND',
@@ -340,25 +366,10 @@ export async function checkoutCart(
       )
       .returning();
 
-    // 10. Generate invoice
-    const invoiceNumber = await nextInvoiceNumber('SHP', tx);
-    const [profile] = await tx
-      .select({ displayName: users.displayName })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-
-    const [invoice] = await tx
-      .insert(shopInvoices)
-      .values({
-        orderId: order.id,
-        invoiceNumber,
-        billingName: profile?.displayName || shipping_name || 'Customer',
-        billingEmail: userEmail ?? '',
-        totalAmount: order.totalAmount ?? calculatedTotalAmount,
-        currency: 'VND',
-      })
-      .returning();
+    const invoice = payment ? null : await issueInvoice(tx, {
+      orderId: order.id, userId, fallbackName: shipping_name, email: userEmail ?? '',
+      total: order.totalAmount ?? calculatedTotalAmount,
+    });
 
     // 11. Mark cart converted
     await tx
@@ -368,7 +379,7 @@ export async function checkoutCart(
 
     const formattedItems = insertedItems.map(formatShopOrderItem);
     const formattedOrder = formatShopOrder(order, formattedItems);
-    const formattedInvoice = formatShopInvoice(invoice);
+    const formattedInvoice = invoice ? formatShopInvoice(invoice) : null;
 
     return {
       order: formattedOrder,
@@ -377,6 +388,56 @@ export async function checkoutCart(
     };
   });
 }
+
+async function issueInvoice(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  input: { orderId: string; userId: string; fallbackName: string; email: string; total: string },
+) {
+  const invoiceNumber = await nextInvoiceNumber('SHP', tx);
+  const [profile] = await tx.select({ displayName: users.displayName }).from(users)
+    .where(eq(users.id, input.userId)).limit(1);
+  const [invoice] = await tx.insert(shopInvoices).values({
+    orderId: input.orderId,
+    invoiceNumber,
+    billingName: profile?.displayName || input.fallbackName || 'Customer',
+    billingEmail: input.email,
+    totalAmount: input.total,
+    currency: 'VND',
+  }).returning();
+  return invoice;
+}
+
+export async function applyVnpayIpn(event: NonNullable<ReturnType<typeof verifyVnpayIpn>>) {
+  return db.transaction(async (tx) => {
+    const [order] = await tx.select().from(shopOrders)
+      .where(eq(shopOrders.id, event.orderId)).for('update').limit(1);
+    if (!order?.vnpayCartId) return '01';
+    if (parseMoneyToMinorUnits(order.totalAmount) !== event.amount) return '04';
+    if (order.paymentStatus !== 'unpaid' || order.status !== 'pending') return '02';
+    if (!event.paid && (event.status === '00' || (event.status !== '02' && !['11', '24'].includes(event.response)))) return '99';
+    if (event.paid) {
+      await tx.update(shopOrders).set({
+        status: 'confirmed', paymentStatus: 'paid', vnpayTransactionNo: event.transactionNo,
+      }).where(eq(shopOrders.id, order.id));
+      await issueInvoice(tx, {
+        orderId: order.id, userId: order.userId, fallbackName: order.shippingName,
+        email: order.vnpayBillingEmail ?? '', total: order.totalAmount,
+      });
+    } else {
+      const items = await tx.select().from(shopOrderItems)
+        .where(eq(shopOrderItems.orderId, order.id)).orderBy(asc(shopOrderItems.productId));
+      for (const item of items) {
+        await tx.update(souvenirProducts)
+          .set({ stockQuantity: sql`stock_quantity + ${item.quantity}` })
+          .where(eq(souvenirProducts.id, item.productId));
+      }
+      await tx.update(shopOrders).set({ status: 'cancelled', paymentStatus: 'failed' })
+        .where(eq(shopOrders.id, order.id));
+    }
+    return '00';
+  });
+}
+
 
 /**
  * Returns a paginated list of shop orders belonging to the user.
@@ -484,7 +545,7 @@ export async function cancelShopOrder(
       throw new BadRequestError('Order has already been shipped', 'already_shipped');
     }
 
-    if (order.status !== 'confirmed') {
+    if (order.vnpayCartId || order.status !== 'confirmed') {
       throw new BadRequestError('Order is not cancellable', 'order_not_cancellable');
     }
 
