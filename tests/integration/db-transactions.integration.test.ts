@@ -495,6 +495,8 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
             SELECT count(*)::int AS blocked
             FROM pg_stat_activity
             WHERE pid <> pg_backend_pid()
+              AND datname = current_database()
+              AND usename = current_user
               AND state = 'active'
               AND wait_event_type = 'Lock'
               AND cardinality(pg_blocking_pids(pid)) > 0
