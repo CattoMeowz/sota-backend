@@ -464,25 +464,29 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
 
       let res1: request.Response;
       let res2: request.Response;
+      let racePromise: Promise<[request.Response, request.Response]> | undefined;
       try {
         await lockHeld;
 
-        const checkout1Promise = request(ctx.app)
-          .post(`/api/v1/carts/${failCartId}/checkout`)
-          .set('Authorization', `Bearer ${buyer1.token}`)
-          .send({
-            shipping_name: 'Buyer One',
-            shipping_phone: '0900000001',
-            shipping_address: '100 Main St',
-          });
-        const checkout2Promise = request(ctx.app)
-          .post(`/api/v1/carts/${cart2Id}/checkout`)
-          .set('Authorization', `Bearer ${buyer2.token}`)
-          .send({
-            shipping_name: 'Buyer Two',
-            shipping_phone: '0900000002',
-            shipping_address: '200 Second St',
-          });
+        // Launch Supertest thenables before polling so both HTTP requests block on Postgres FOR UPDATE
+        racePromise = Promise.all([
+          request(ctx.app)
+            .post(`/api/v1/carts/${failCartId}/checkout`)
+            .set('Authorization', `Bearer ${buyer1.token}`)
+            .send({
+              shipping_name: 'Buyer One',
+              shipping_phone: '0900000001',
+              shipping_address: '100 Main St',
+            }),
+          request(ctx.app)
+            .post(`/api/v1/carts/${cart2Id}/checkout`)
+            .set('Authorization', `Bearer ${buyer2.token}`)
+            .send({
+              shipping_name: 'Buyer Two',
+              shipping_phone: '0900000002',
+              shipping_address: '200 Second St',
+            }),
+        ]);
 
         const deadline = Date.now() + 3000;
         let blockedCount = 0;
@@ -493,7 +497,7 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
             WHERE pid <> pg_backend_pid()
               AND state = 'active'
               AND wait_event_type = 'Lock'
-              AND query ILIKE '%souvenir_products%'
+              AND cardinality(pg_blocking_pids(pid)) > 0
           `);
           blockedCount = Number(
             (rows[0] as { blocked?: number } | undefined)?.blocked ?? 0
@@ -507,10 +511,11 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
 
         releaseHolder();
         await holderPromise;
-        [res1, res2] = await Promise.all([checkout1Promise, checkout2Promise]);
+        [res1, res2] = await racePromise;
       } finally {
         releaseHolder();
         await holderPromise.catch(() => {});
+        await racePromise?.catch(() => {});
       }
 
       const statuses = [res1.status, res2.status].sort();
