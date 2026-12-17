@@ -943,6 +943,19 @@ describe('Phase 5.2 — Media Endpoints', () => {
 
       expect(emptyRes.status).toBe(400);
       expect(emptyRes.body.error.code).toBe('validation_error');
+
+      const overflowRes = await request(app)
+        .post('/api/v1/admin/media')
+        .set('Authorization', 'Bearer museum_admin_token')
+        .attach('file', validJpegBuffer, 'photo.jpg')
+        .field('museum_id', museumId)
+        .field('entity_type', 'artifact')
+        .field('entity_id', artifactId)
+        .field('media_type', 'image')
+        .field('sort_order', '2147483648');
+
+      expect(overflowRes.status).toBe(400);
+      expect(overflowRes.body.error.code).toBe('validation_error');
     });
 
     it('rejects invalid is_primary values in POST body', async () => {
@@ -1057,6 +1070,14 @@ describe('Phase 5.2 — Media Endpoints', () => {
 
       expect(emptyRes.status).toBe(400);
       expect(emptyRes.body.error.code).toBe('validation_error');
+
+      const overflowRes = await request(app)
+        .patch(`/api/v1/admin/media/${mediaId}`)
+        .set('Authorization', 'Bearer museum_admin_token')
+        .send({ sort_order: 2_147_483_648 });
+
+      expect(overflowRes.status).toBe(400);
+      expect(overflowRes.body.error.code).toBe('validation_error');
     });
 
     it('returns 404 for unknown media and 403 for an unmanaged museum', async () => {

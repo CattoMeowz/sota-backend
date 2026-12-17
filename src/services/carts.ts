@@ -326,6 +326,16 @@ export async function addItemToCart(
   }
 
   if (product.museumId !== cart.museumId) {
+    const [productMuseum] = await db
+      .select({ status: museums.status })
+      .from(museums)
+      .where(eq(museums.id, product.museumId))
+      .limit(1);
+
+    if (!productMuseum || productMuseum.status !== 'published') {
+      throw new NotFoundError('Product not found');
+    }
+
     throw new BadRequestError(
       'Product belongs to a different museum',
       'product_museum_mismatch'

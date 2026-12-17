@@ -72,7 +72,7 @@ export const patchMediaBodySchema = z
         return Number.isInteger(parsed) ? parsed : val;
       }
       return val;
-    }, z.number().int('sort_order must be an integer').min(0, 'sort_order must be >= 0').optional()),
+    }, z.number().int('sort_order must be an integer').min(0, 'sort_order must be >= 0').max(MAX_PG_INT32, `sort_order must not exceed ${MAX_PG_INT32}`).optional()),
     is_primary: z.preprocess((val) => {
       if (val === undefined) return undefined;
       if (val === 'true' || val === true) return true;

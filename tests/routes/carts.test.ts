@@ -755,6 +755,32 @@ describe('Carts API (Phase 3)', () => {
       expect(res.body.error.code).toBe('product_museum_mismatch');
     });
 
+    it('returns 404 when product is published inside a draft museum instead of product_museum_mismatch', async () => {
+      const draftMuseumId = '77777777-7777-4777-8777-777777777777';
+      const hiddenProductId = '88888888-8888-4888-8888-888888888888';
+      mockState.museums.set(draftMuseumId, {
+        id: draftMuseumId,
+        name: 'Hidden Draft Museum',
+        status: 'draft',
+      });
+      mockState.products.set(hiddenProductId, {
+        id: hiddenProductId,
+        museumId: draftMuseumId,
+        name: 'Published In Draft Museum',
+        price: '20000.00',
+        currency: 'VND',
+        stockQuantity: 4,
+        status: 'published',
+      });
+
+      const res = await request(app)
+        .post(`/api/v1/carts/${cartId}/items`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ product_id: hiddenProductId, quantity: 1 });
+
+      expect(res.status).toBe(404);
+    });
+
     it('returns 404 when product is not published and 400 when quantity exceeds int32 max', async () => {
       const draftProductId = '44444444-4444-4444-8444-444444444444';
       mockState.products.set(draftProductId, {
