@@ -919,4 +919,126 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
       });
     });
   });
+
+  describe('Group 6: Public visibility vs admin media on real Postgres', () => {
+    it('hides published items in draft museums from public routes while admin media sees all museum media', async () => {
+      const draftMuseum = await seedMuseum({ status: 'draft' });
+      const publishedMuseum = await seedMuseum({ status: 'published' });
+
+      const pubArtifactInDraftMuseum = await seedArtifact(draftMuseum.id, {
+        status: 'published',
+      });
+      const draftArtifactInDraftMuseum = await seedArtifact(draftMuseum.id, {
+        status: 'draft',
+      });
+      const pubProductInDraftMuseum = await seedProduct(draftMuseum.id, {
+        status: 'published',
+      });
+      await seedTicketType(draftMuseum.id, { isAvailable: true });
+
+      const pubProductInPubMuseum = await seedProduct(publishedMuseum.id, {
+        status: 'published',
+      });
+      const draftArtifactInPubMuseum = await seedArtifact(publishedMuseum.id, {
+        status: 'draft',
+      });
+
+      const mediaPubArtifact = await seedMediaAsset(
+        draftMuseum.id,
+        'artifact',
+        pubArtifactInDraftMuseum.id,
+        { isPrimary: true }
+      );
+      const mediaDraftArtifact = await seedMediaAsset(
+        draftMuseum.id,
+        'artifact',
+        draftArtifactInDraftMuseum.id
+      );
+      const mediaPubProduct = await seedMediaAsset(
+        draftMuseum.id,
+        'souvenir',
+        pubProductInDraftMuseum.id,
+        { isPrimary: true }
+      );
+      const mediaDraftInPubMuseum = await seedMediaAsset(
+        publishedMuseum.id,
+        'artifact',
+        draftArtifactInPubMuseum.id
+      );
+
+      const draftAdmin = await seedAuthUser();
+      await assignMuseumAdmin(draftMuseum.id, draftAdmin.id);
+
+      const otherAdmin = await seedAuthUser();
+      await assignMuseumAdmin(publishedMuseum.id, otherAdmin.id);
+
+      const notFoundResponses = await Promise.all([
+        request(ctx.app).get(`/api/v1/museums/${draftMuseum.slug}`),
+        request(ctx.app).get(`/api/v1/museums/${draftMuseum.id}/artifacts`),
+        request(ctx.app).get(`/api/v1/artifacts/${pubArtifactInDraftMuseum.id}`),
+        request(ctx.app).get(`/api/v1/artifacts/${draftArtifactInPubMuseum.id}`),
+        request(ctx.app).get(`/api/v1/museums/${draftMuseum.id}/products`),
+        request(ctx.app).get(`/api/v1/products/${pubProductInDraftMuseum.id}`),
+        request(ctx.app).get(`/api/v1/museums/${draftMuseum.id}/ticket-types`),
+        request(ctx.app).get(
+          `/api/v1/media?entity_type=artifact&entity_id=${pubArtifactInDraftMuseum.id}`
+        ),
+        request(ctx.app).get(
+          `/api/v1/media?entity_type=souvenir&entity_id=${pubProductInDraftMuseum.id}`
+        ),
+        request(ctx.app).get(
+          `/api/v1/media?entity_type=artifact&entity_id=${draftArtifactInPubMuseum.id}`
+        ),
+      ]);
+
+      for (const res of notFoundResponses) {
+        expect(res.status).toBe(404);
+      }
+
+      const museumsRes = await request(ctx.app).get('/api/v1/museums');
+      expect(museumsRes.status).toBe(200);
+      const museumIds = (museumsRes.body.data as Array<{ id: string }>).map((m) => m.id);
+      expect(museumIds).toContain(publishedMuseum.id);
+      expect(museumIds).not.toContain(draftMuseum.id);
+
+      const filteredProductsRes = await request(ctx.app).get(
+        `/api/v1/products?museum_id=${draftMuseum.id}`
+      );
+      expect(filteredProductsRes.status).toBe(200);
+      expect(filteredProductsRes.body.data).toEqual([]);
+      expect(filteredProductsRes.body.meta.pagination.total).toBe(0);
+
+      const allProductsRes = await request(ctx.app).get('/api/v1/products');
+      expect(allProductsRes.status).toBe(200);
+      const productIds = (allProductsRes.body.data as Array<{ id: string }>).map(
+        (p) => p.id
+      );
+      expect(productIds).toContain(pubProductInPubMuseum.id);
+      expect(productIds).not.toContain(pubProductInDraftMuseum.id);
+
+      const forbiddenRes = await request(ctx.app)
+        .get(`/api/v1/admin/media?museum_id=${draftMuseum.id}`)
+        .set('Authorization', `Bearer ${otherAdmin.token}`);
+      expect(forbiddenRes.status).toBe(403);
+      expect(forbiddenRes.body.error.code).toBe('not_museum_admin');
+
+      const adminMediaRes = await request(ctx.app)
+        .get(`/api/v1/admin/media?museum_id=${draftMuseum.id}`)
+        .set('Authorization', `Bearer ${draftAdmin.token}`);
+      expect(adminMediaRes.status).toBe(200);
+      expect(adminMediaRes.body.meta.pagination.total).toBe(3);
+      const adminMediaIds = (adminMediaRes.body.data as Array<{ id: string }>).map(
+        (m) => m.id
+      );
+      expect(adminMediaIds).toHaveLength(3);
+      expect(adminMediaIds).toEqual(
+        expect.arrayContaining([
+          mediaPubArtifact.id,
+          mediaDraftArtifact.id,
+          mediaPubProduct.id,
+        ])
+      );
+      expect(adminMediaIds).not.toContain(mediaDraftInPubMuseum.id);
+    });
+  });
 });
