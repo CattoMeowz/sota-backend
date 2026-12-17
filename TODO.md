@@ -76,7 +76,7 @@ Mỗi slice hoàn chỉnh gồm: Zod schema, service (`db` / `tx`), Express rout
 - [x] `POST /api/v1/shop-orders/:id/cancel` (owner / museum admin; chỉ khi `confirmed` và trước `shipped`; hoàn `stock_quantity`; không hoàn tiền)
   - Error codes: `order_not_found`, `not_owner_or_admin`, `order_not_cancellable`, `already_shipped`
 - [x] `GET /api/v1/admin/museums/:museumId/shop-orders` (filter theo `status`)
-- [x] `PATCH /api/v1/admin/shop-orders/:id/fulfillment` — `{ status: "shipped" | "completed" }`, chỉ cho phép `confirmed → shipped → completed`
+- [x] `PATCH /api/v1/admin/shop-orders/:id/fulfillment` — `{ status: "shipped" | "completed" }`, chỉ cho phép `confirmed → shipped → completed` (cập nhật `completed_at` khi chuyển sang `completed`)
   - Error codes: `order_not_found`, `not_museum_admin`, `invalid_transition`
 - [x] Tests: lock & rollback khi hết hàng hoặc lệch giá, hoàn kho khi cancel, state machine fulfillment, invoice bất biến
 

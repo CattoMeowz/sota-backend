@@ -87,7 +87,7 @@ erDiagram
 
 **`cart_items`** — `id`; `cart_id` FK `carts(id)` cascade; `product_id` FK `souvenir_products(id)` restrict; `quantity` `CHECK (quantity > 0)`; timestamps. Unique `(cart_id, product_id)`; Express services require the product to belong to the cart's museum.
 
-**`shop_orders`** — `id`; `user_id` FK `users(id)` restrict; `museum_id` FK `museums(id)` restrict; `status` default `pending`; `payment_status` default `unpaid`; `subtotal` `CHECK (subtotal >= 0)`; `shipping_fee` default 0 `CHECK (shipping_fee >= 0)`; `total_amount` generated always as `(subtotal + shipping_fee)` stored; `currency`; `shipping_name`; `shipping_phone`; `shipping_address`; `shipping_city` (nullable); timestamps.
+**`shop_orders`** — `id`; `user_id` FK `users(id)` restrict; `museum_id` FK `museums(id)` restrict; `status` default `pending`; `payment_status` default `unpaid`; `subtotal` `CHECK (subtotal >= 0)`; `shipping_fee` default 0 `CHECK (shipping_fee >= 0)`; `total_amount` generated always as `(subtotal + shipping_fee)` stored; `currency`; `shipping_name`; `shipping_phone`; `shipping_address`; `shipping_city` (nullable); `completed_at` timestamptz (nullable); timestamps.
 
 **`shop_order_items`** — `id`; `order_id` FK `shop_orders(id)` cascade; `product_id` FK `souvenir_products(id)` restrict; `product_name` snapshot; `unit_price` `CHECK (unit_price >= 0)`; `quantity` `CHECK (quantity > 0)`; `line_total` generated always as `(unit_price * quantity)` stored; timestamps.
 
@@ -149,7 +149,7 @@ All multi-row and state-transition writes run inside `db.transaction(...)` with 
 
 **Redeem entry (`POST /api/v1/admin/ticket-orders/redeem`)** — museum admin (or `super_admin`) only. Lock the order, verify its museum is managed, `status = 'confirmed'`, and `visit_date` equals today in `Asia/Ho_Chi_Minh`; set `status = 'used'`, `used_at = now()`. Rejects re-use.
 
-**Update fulfillment (`PATCH /api/v1/admin/shop-orders/:id/fulfillment`)** — museum admin (or `super_admin`) only; allows `confirmed → shipped → completed`.
+**Update fulfillment (`PATCH /api/v1/admin/shop-orders/:id/fulfillment`)** — museum admin (or `super_admin`) only; allows `confirmed → shipped → completed`, setting `completed_at = now()` on `completed`.
 
 **Cancel ticket/shop order** — owner or museum admin; allowed while `confirmed` (ticket orders only before `visit_date` in `Asia/Ho_Chi_Minh`; shop orders only before `shipped`). Set `cancelled`; restore stock for shop orders. No refunds.
 
