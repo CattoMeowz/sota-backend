@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality-and-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run typecheck:seed
+      - run: npm run build
+      - name: Run unit, route, and script tests
+        env:
+          DATABASE_URL: postgres://unit-test:unit-test@localhost:5432/unit_test
+        run: npm test
+
+  db-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sota_test
+          POSTGRES_PASSWORD: sota_test_password
+          POSTGRES_DB: sota_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sota_test -d sota_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Bootstrap test auth schema
+        env:
+          TEST_DATABASE_URL: postgres://sota_test:sota_test_password@localhost:5432/sota_test
+        run: npx tsx scripts/bootstrap-test-db.ts
+      - name: Run Drizzle migrations
+        env:
+          DIRECT_URL: postgres://sota_test:sota_test_password@localhost:5432/sota_test
+        run: npm run db:migrate
+      - name: Run Postgres integration tests
+        env:
+          TEST_DATABASE_URL: postgres://sota_test:sota_test_password@localhost:5432/sota_test
+        run: npx vitest run tests/integration/db-transactions.integration.test.ts
+
+  deploy-render:
+    needs: [quality-and-unit, db-integration]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render deploy hook
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "RENDER_DEPLOY_HOOK_URL is not set; skipping Render deploy."
+            exit 0
+          fi
+          curl -fsS -o /dev/null -X POST "$RENDER_DEPLOY_HOOK_URL"

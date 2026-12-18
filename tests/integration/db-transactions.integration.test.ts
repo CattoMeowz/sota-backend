@@ -1006,7 +1006,7 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
       );
       expect(filteredProductsRes.status).toBe(200);
       expect(filteredProductsRes.body.data).toEqual([]);
-      expect(filteredProductsRes.body.meta.pagination.total).toBe(0);
+      expect(filteredProductsRes.body.pagination.total).toBe(0);
 
       const allProductsRes = await request(ctx.app).get('/api/v1/products');
       expect(allProductsRes.status).toBe(200);
@@ -1026,7 +1026,7 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
         .get(`/api/v1/admin/media?museum_id=${draftMuseum.id}`)
         .set('Authorization', `Bearer ${draftAdmin.token}`);
       expect(adminMediaRes.status).toBe(200);
-      expect(adminMediaRes.body.meta.pagination.total).toBe(3);
+      expect(adminMediaRes.body.pagination.total).toBe(3);
       const adminMediaIds = (adminMediaRes.body.data as Array<{ id: string }>).map(
         (m) => m.id
       );
