@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  COMMENT_CONTENT_MAX_LENGTH,
+  COMMENT_MODERATION_REASON_MAX_LENGTH,
+} from '../db/schema/museum-comments';
+import { RATING_MAX, RATING_MIN } from '../db/schema/museum-ratings';
 import { TICKET_TIME_SLOTS } from '../db/schema/ticket-orders';
 import {
   DEFAULT_PAGINATION_LIMIT,
@@ -256,4 +261,102 @@ export const patchTicketTypeBodySchema = z
   );
 
 export type PatchTicketTypeBody = z.infer<typeof patchTicketTypeBodySchema>;
+
+export const ratingValueSchema = z
+  .number()
+  .int('rating must be an integer')
+  .min(RATING_MIN, `rating must be at least ${RATING_MIN}`)
+  .max(RATING_MAX, `rating must not exceed ${RATING_MAX}`);
+
+export const upsertRatingBodySchema = z
+  .object({
+    rating: ratingValueSchema,
+  })
+  .strict();
+
+export type UpsertRatingBody = z.infer<typeof upsertRatingBodySchema>;
+
+export const commentContentSchema = z
+  .string()
+  .trim()
+  .min(1, 'Comment cannot be empty')
+  .max(
+    COMMENT_CONTENT_MAX_LENGTH,
+    `Comment must not exceed ${COMMENT_CONTENT_MAX_LENGTH} characters`
+  )
+  .refine((val) => !val.includes('\u0000'), 'Comment contains invalid characters');
+
+export const moderationReasonSchema = z
+  .string()
+  .trim()
+  .min(1, 'Moderation reason cannot be empty')
+  .max(
+    COMMENT_MODERATION_REASON_MAX_LENGTH,
+    `Moderation reason must not exceed ${COMMENT_MODERATION_REASON_MAX_LENGTH} characters`
+  )
+  .refine(
+    (val) => !val.includes('\u0000'),
+    'Moderation reason contains invalid characters'
+  )
+  .nullable()
+  .optional();
+
+export const createCommentBodySchema = z
+  .object({
+    content: commentContentSchema,
+    parent_id: uuidSchema.nullable().optional(),
+  })
+  .strict();
+
+export type CreateCommentBody = z.infer<typeof createCommentBodySchema>;
+
+export const patchCommentBodySchema = z
+  .object({
+    content: commentContentSchema,
+  })
+  .strict();
+
+export type PatchCommentBody = z.infer<typeof patchCommentBodySchema>;
+
+export const patchAdminCommentBodySchema = z
+  .object({
+    status: z.enum(['visible', 'hidden']),
+    moderation_reason: moderationReasonSchema,
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (
+      data.status === 'visible' &&
+      data.moderation_reason !== undefined &&
+      data.moderation_reason !== null
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['moderation_reason'],
+        message:
+          'moderation_reason cannot be set when restoring status to visible',
+      });
+    }
+  });
+
+export type PatchAdminCommentBody = z.infer<typeof patchAdminCommentBodySchema>;
+
+export const publicCommentsQuerySchema = paginationQuerySchema.extend({
+  sort: z.enum(['newest', 'oldest']).default('newest'),
+});
+
+export type PublicCommentsQuery = z.infer<typeof publicCommentsQuerySchema>;
+
+export const adminCommentsQuerySchema = publicCommentsQuerySchema.extend({
+  status: z.enum(['visible', 'hidden', 'deleted']).optional(),
+  parent_id: uuidSchema.optional(),
+});
+
+export type AdminCommentsQuery = z.infer<typeof adminCommentsQuerySchema>;
+
+export const myMuseumFilterQuerySchema = paginationQuerySchema.extend({
+  museum_id: uuidSchema.optional(),
+});
+
+export type MyMuseumFilterQuery = z.infer<typeof myMuseumFilterQuerySchema>;
 
