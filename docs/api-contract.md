@@ -31,7 +31,7 @@ Base: `<express-server-origin>/api/v1` (Auth endpoints are on Supabase: `https:/
 - IDs are UUIDs; timestamps are ISO 8601 UTC; dates are `YYYY-MM-DD`; money is a decimal string/number in VND (`numeric(12, 2)`).
 - Missing or invalid token → `401`; insufficient role or museum membership → `403`; missing or invisible resource → `404`; unique/FK conflict → `409`; validation or business rule failure → `400`; payload or file size exceeds limit → `413`.
 - Error shape: `{"error": {"code": "<error_token>", "message": "<human_readable_message>", "details"?: ...}}`. Clients branch on `error.code`, not on `error.message`.
-- Clients never send `user_id`, `created_at`, `updated_at`, `completed_at`, `created_by`, generated columns (`line_total`, `total_amount`), `payment_status`, `entry_code`, or `shipping_fee`.
+- Clients never send `user_id`, `created_at`, `updated_at`, `completed_at`, `created_by`, `root_id`, `depth`, `edited_at`, `deleted_at`, `moderated_by`, `moderated_at`, generated columns (`line_total`, `total_amount`), `payment_status`, `entry_code`, or `shipping_fee`.
 
 ## 2. Auth endpoints (Supabase Auth)
 
@@ -67,8 +67,8 @@ No token required. Only `published` museums and their `published` / available ch
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/v1/museums` | List published museums (`limit`, `offset`, ordered by `created_at` desc) |
-| GET | `/api/v1/museums/:slug` | Published museum detail with embedded published `artifacts` (with `primary_media`), `souvenir_products` (with `primary_media`), and available `ticket_types` |
+| GET | `/api/v1/museums` | List published museums (`limit`, `offset`, ordered by `created_at` desc); each includes compact `rating_summary: { average_rating, rating_count }` |
+| GET | `/api/v1/museums/:slug` | Published museum detail with full `rating_summary` (`{ average_rating, rating_count, rating_breakdown }`), sibling `comment_count` (`status = 'visible'`), embedded published `artifacts` (with `primary_media`), `souvenir_products` (with `primary_media`), and available `ticket_types` |
 | GET | `/api/v1/museums/:museumId/artifacts` | Published artifacts of a published museum (each with `primary_media`) |
 | GET | `/api/v1/artifacts/:id` | Published artifact detail (with `primary_media`; requires parent museum `published`) |
 | GET | `/api/v1/products` | List published souvenir products across published museums (`museum_id?`, `museum_slug?`, `limit`, `offset`; each with `museum_slug`, `museum_name`, and `primary_media`) |
@@ -196,6 +196,35 @@ Both routes use inclusive `from` and `to` dates (`YYYY-MM-DD`) in `Asia/Ho_Chi_M
 
 Both routes may return `validation_error`, `invalid_date_range` (400), `not_museum_admin` (403), or `not_found` (404). An unauthenticated request returns 401.
 
-## 11. Not provided
+## 11. Museum ratings & nested comments
 
-No endpoints for role/membership provisioning, production payments, refunds, audit logs, account deletion, capacity checks, configurable slots, multi-museum carts/orders, per-person QR codes, search, or notifications. Catalog rows are never deleted, only archived; invoices are never modified.
+Ratings (`museum_ratings`) and comments (`museum_comments`) are separate, independent resources. Any authenticated user can rate or comment on a `published` museum (no verified-visit ticket requirement). All public and user endpoints hide `draft`/`archived` museums (`404 not_found`, or omitted from `/me/*` lists). See `docs/museum-ratings-and-comments-guide.md` for full frontend examples.
+
+### Ratings (1 per user per museum)
+
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| GET | `/api/v1/museums/:museumId/rating-summary` | public | Requires `published` museum. Returns `{ data: { museum_id, average_rating, rating_count, rating_breakdown: { "1".."5" } } }`. `average_rating` is `number \| null` rounded to 2 decimals (`null` when `rating_count === 0`). |
+| PUT | `/api/v1/museums/:museumId/rating` | authenticated | Body (`.strict()`): `{ rating: int 1..5 }`. Idempotent upsert for caller on a `published` museum. Returns `200 { data: { id, museum_id, user_id, rating, created_at, updated_at } }`. |
+| DELETE | `/api/v1/museums/:museumId/rating` | authenticated | Hard-deletes caller's rating on a `published` museum. Returns `200 { data: { id, deleted: true } }` (`404 not_found` if museum not published or rating missing). |
+| GET | `/api/v1/me/ratings` | authenticated | Query: `limit?`, `offset?`, `museum_id?` (UUID). Returns caller's own ratings on `published` museums only, ordered by `updated_at` desc, `id` asc. Each item adds `museum_name` and `museum_slug`. |
+
+### Nested comments (many per user per museum, max depth `5`)
+
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| GET | `/api/v1/museums/:museumId/comments` | public | Query: `limit?`, `offset?`, `sort=newest\|oldest` (default `newest`). Paginates top-level threads (`depth = 0`) of a `published` museum with nested `replies` ordered chronologically (`created_at` asc, `id` asc). Non-visible (`hidden`/`deleted`) nodes with `>= 1` visible descendant render as redacted tombstones (`user_id`, `author_display_name`, `content`, `edited_at` all `null`); non-visible nodes with no visible descendants are pruned and excluded from `pagination.total`. |
+| POST | `/api/v1/museums/:museumId/comments` | authenticated | Body (`.strict()`): `{ content: string (trimmed 1..2000, no NUL), parent_id?: uuid \| null }`. Creates a top-level comment (`depth = 0`, `root_id = null`) or reply (`depth = parent.depth + 1 <= 5`, `root_id = parent.root_id ?? parent.id`) on a `published` museum. Returns `201 { data: UserMuseumComment }`. |
+| GET | `/api/v1/me/comments` | authenticated | Query: `limit?`, `offset?`, `museum_id?` (UUID). Returns caller's non-deleted (`visible` and `hidden`) comments on `published` museums only, ordered `created_at` desc, `id` asc. Adds `museum_name`, `museum_slug`; omits internal moderation fields. |
+| PATCH | `/api/v1/comments/:id` | author | Body (`.strict()`): `{ content }`. Updates own `visible` comment on a `published` museum; sets `edited_at` and `updated_at`. Returns `200 { data: UserMuseumComment }`. |
+| DELETE | `/api/v1/comments/:id` | author | Uniform soft-tombstone on own `visible` comment on a `published` museum (`status = 'deleted'`, `content = null`, `deleted_at = now()`, `edited_at` unchanged). Preserves child replies. Returns `200 { data: { id, deleted: true } }`. |
+| GET | `/api/v1/admin/museums/:museumId/comments` | admin | Query: `limit?`, `offset?`, `sort=newest\|oldest`, `status=visible\|hidden\|deleted?`, `parent_id?` (UUID). Flat list across any museum status and all comment statuses (`AdminMuseumComment` includes `deleted_at`, `moderated_by`, `moderated_at`, `moderation_reason`; `content` is `string \| null`). |
+| PATCH | `/api/v1/admin/comments/:id` | admin | Body (`.strict()`): `{ status: "visible" \| "hidden", moderation_reason?: string \| null }` (trimmed 1..500, no NUL; non-null `moderation_reason` rejected when `status = "visible"`). Toggles visibility only (never modifies `content` or `edited_at`). Restoring to `"visible"` clears `moderated_by`, `moderated_at`, `moderation_reason` to `null`. Returns `200 { data: AdminMuseumComment }`. |
+
+- **Author `PATCH`/`DELETE /api/v1/comments/:id` check order:** missing, already `deleted`, or parent museum not `published` → `404 not_found`; caller is not author → `403 forbidden`; comment is `hidden` → `403 comment_hidden` (prevents editing or delete-and-repost evasion of moderation).
+- **Per-route field restrictions:** author comment writes accept only `{ content, parent_id? }` (`POST`) or `{ content }` (`PATCH`); admin moderation accepts only `{ status, moderation_reason? }` (never `content`). `author_display_name` comes from `users.display_name` (nullable); `phone` and `email` are never exposed.
+- **Error codes:** `validation_error` (400), `invalid_json` (400), `max_reply_depth_exceeded` (400), `comment_deleted` (400), `unauthorized` (401), `forbidden` (403), `comment_hidden` (403), `not_museum_admin` (403), `not_found` (404), `parent_comment_not_found` (404).
+
+## 12. Not provided
+
+No endpoints for role/membership provisioning, production payments, refunds, audit logs, account deletion, capacity checks, configurable slots, multi-museum carts/orders, per-person QR codes, verified-visit rating/comment gating, comment likes/reactions/media uploads, search, or notifications. Catalog rows are never deleted, only archived; invoices are never modified.
