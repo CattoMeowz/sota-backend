@@ -22,7 +22,10 @@ jobs:
       - run: npm run typecheck
       - run: npm run typecheck:seed
       - run: npm run build
-      - run: npm test
+      - name: Run unit, route, and script tests
+        env:
+          DATABASE_URL: postgres://unit-test:unit-test@localhost:5432/unit_test
+        run: npm test
 
   db-integration:
     runs-on: ubuntu-latest
