@@ -16,3 +16,5 @@ export * from './cart-items';
 export * from './shop-orders';
 export * from './shop-order-items';
 export * from './shop-invoices';
+export * from './museum-ratings';
+export * from './museum-comments';
