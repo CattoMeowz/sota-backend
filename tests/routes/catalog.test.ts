@@ -81,6 +81,28 @@ interface MediaAssetRecord {
   updatedAt: Date;
 }
 
+interface MuseumRatingRecord {
+  id: string;
+  museumId: string;
+  userId: string;
+  rating: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface MuseumCommentRecord {
+  id: string;
+  museumId: string;
+  userId: string;
+  parentId: string | null;
+  rootId: string | null;
+  depth: number;
+  content: string | null;
+  status: 'visible' | 'hidden' | 'deleted';
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 interface OrderByClause {
   column: string;
   direction: 'asc' | 'desc';
@@ -98,6 +120,8 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     souvenirProducts: [] as SouvenirProductRecord[],
     ticketTypes: [] as TicketTypeRecord[],
     mediaAssets: [] as MediaAssetRecord[],
+    museumRatings: [] as MuseumRatingRecord[],
+    museumComments: [] as MuseumCommentRecord[],
   };
 
   interface FilterConditions {
@@ -552,6 +576,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           offset: 0,
           filters: { eq: {}, ne: {}, in: {} } as FilterConditions,
           orderBy: [] as OrderByClause[],
+          groupBy: null as string | null,
         }
       ) => {
         const execute = () => {
@@ -704,6 +729,64 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
             if (options.filters.eq.id) {
               rows = rows.filter((m) => m.id === options.filters.eq.id);
             }
+          } else if (activeTable === 'museum_ratings') {
+            if (options.filters.eq.museum_id) {
+              rows = rows.filter(
+                (r) => r.museum_id === options.filters.eq.museum_id
+              );
+            }
+            if (Array.isArray(options.filters.in.museum_id)) {
+              rows = rows.filter((r) =>
+                options.filters.in.museum_id.includes(r.museum_id)
+              );
+            }
+            if (options.filters.eq.user_id) {
+              rows = rows.filter(
+                (r) => r.user_id === options.filters.eq.user_id
+              );
+            }
+          } else if (activeTable === 'museum_comments') {
+            if (options.filters.eq.museum_id) {
+              rows = rows.filter(
+                (c) => c.museum_id === options.filters.eq.museum_id
+              );
+            }
+            if (options.filters.eq.status) {
+              rows = rows.filter(
+                (c) => c.status === options.filters.eq.status
+              );
+            }
+          }
+
+          if (activeTable === 'museum_ratings' && options.groupBy) {
+            if (options.groupBy === 'museum_id') {
+              const grouped = new Map<
+                string,
+                { museum_id: string; rating_count: number; rating_sum: number }
+              >();
+              for (const row of rows) {
+                const existing = grouped.get(row.museum_id) ?? {
+                  museum_id: row.museum_id,
+                  rating_count: 0,
+                  rating_sum: 0,
+                };
+                existing.rating_count += 1;
+                existing.rating_sum += Number(row.rating);
+                grouped.set(row.museum_id, existing);
+              }
+              return Array.from(grouped.values());
+            }
+            if (options.groupBy === 'rating') {
+              const grouped = new Map<number, number>();
+              for (const row of rows) {
+                const star = Number(row.rating);
+                grouped.set(star, (grouped.get(star) ?? 0) + 1);
+              }
+              return Array.from(grouped.entries()).map(([rating, cnt]) => ({
+                rating,
+                count: cnt,
+              }));
+            }
           }
 
           if (options.orderBy.length > 0) {
@@ -749,6 +832,10 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           }),
           offset: vi.fn((o: number) => {
             return createQueryPromise(getRows, { ...options, offset: o });
+          }),
+          groupBy: vi.fn((col: any) => {
+            const colName = typeof col?.name === 'string' ? col.name : null;
+            return createQueryPromise(getRows, { ...options, groupBy: colName });
           }),
         });
       };
@@ -866,6 +953,30 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
                 created_by: m.createdBy,
                 created_at: m.createdAt,
                 updated_at: m.updatedAt,
+              }));
+            }
+            if (tableName === 'museum_ratings') {
+              return mockState.museumRatings.map((r) => ({
+                id: r.id,
+                museum_id: r.museumId,
+                user_id: r.userId,
+                rating: r.rating,
+                created_at: r.createdAt,
+                updated_at: r.updatedAt,
+              }));
+            }
+            if (tableName === 'museum_comments') {
+              return mockState.museumComments.map((c) => ({
+                id: c.id,
+                museum_id: c.museumId,
+                user_id: c.userId,
+                parent_id: c.parentId,
+                root_id: c.rootId,
+                depth: c.depth,
+                content: c.content,
+                status: c.status,
+                created_at: c.createdAt,
+                updated_at: c.updatedAt,
               }));
             }
             return [];
@@ -1040,6 +1151,8 @@ describe('Phase 2 — Catalog Public Reads', () => {
     mockState.souvenirProducts = [];
     mockState.ticketTypes = [];
     mockState.mediaAssets = [];
+    mockState.museumRatings = [];
+    mockState.museumComments = [];
   });
 
   describe('Phase 2.1 — Public Reads: Museums', () => {
@@ -1147,6 +1260,65 @@ describe('Phase 2 — Catalog Public Reads', () => {
       it('is accessible publicly without an Authorization header', async () => {
         const res = await request(app).get('/api/v1/museums');
         expect(res.status).toBe(200);
+      });
+
+      it('attaches compact rating_summary to each museum (including empty 0-rating state and rounded averages)', async () => {
+        const ratedMuseumId = '11111111-1111-4111-8111-111111111111';
+        const unratedMuseumId = '22222222-2222-4222-8222-222222222222';
+        mockState.museums.push(
+          fakeMuseum({
+            id: ratedMuseumId,
+            name: 'Rated Museum',
+            slug: 'rated-museum',
+            createdAt: new Date('2026-01-02T10:00:00Z'),
+          }),
+          fakeMuseum({
+            id: unratedMuseumId,
+            name: 'Unrated Museum',
+            slug: 'unrated-museum',
+            createdAt: new Date('2026-01-01T10:00:00Z'),
+          })
+        );
+        mockState.museumRatings.push(
+          {
+            id: 'r1111111-1111-4111-8111-111111111111',
+            museumId: ratedMuseumId,
+            userId: normalUserId,
+            rating: 5,
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          },
+          {
+            id: 'r2222222-2222-4222-8222-222222222222',
+            museumId: ratedMuseumId,
+            userId: adminUserId,
+            rating: 4,
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          },
+          {
+            id: 'r3333333-3333-4333-8333-333333333333',
+            museumId: ratedMuseumId,
+            userId: superAdminId,
+            rating: 4,
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          }
+        );
+
+        const res = await request(app).get('/api/v1/museums');
+        expect(res.status).toBe(200);
+        expect(res.body.data).toHaveLength(2);
+        expect(res.body.data[0].slug).toBe('rated-museum');
+        expect(res.body.data[0].rating_summary).toEqual({
+          average_rating: 4.33,
+          rating_count: 3,
+        });
+        expect(res.body.data[1].slug).toBe('unrated-museum');
+        expect(res.body.data[1].rating_summary).toEqual({
+          average_rating: null,
+          rating_count: 0,
+        });
       });
     });
 
@@ -1261,6 +1433,118 @@ describe('Phase 2 — Catalog Public Reads', () => {
         expect(res.body.data.artifacts).toEqual([]);
         expect(res.body.data.souvenir_products).toEqual([]);
         expect(res.body.data.ticket_types).toEqual([]);
+        expect(res.body.data.rating_summary).toEqual({
+          average_rating: null,
+          rating_count: 0,
+          rating_breakdown: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 },
+        });
+        expect(res.body.data.comment_count).toBe(0);
+      });
+
+      it('attaches full rating_summary and visible-only comment_count to museum detail', async () => {
+        const museumId = '11111111-1111-4111-8111-111111111111';
+        const otherMuseumId = '22222222-2222-4222-8222-222222222222';
+        mockState.museums.push(
+          fakeMuseum({ id: museumId, name: 'Detail Museum', slug: 'detail-museum' })
+        );
+        mockState.museumRatings.push(
+          {
+            id: 'r1111111-1111-4111-8111-111111111111',
+            museumId,
+            userId: normalUserId,
+            rating: 5,
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          },
+          {
+            id: 'r2222222-2222-4222-8222-222222222222',
+            museumId,
+            userId: adminUserId,
+            rating: 3,
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          },
+          {
+            id: 'r3333333-3333-4333-8333-333333333333',
+            museumId: otherMuseumId,
+            userId: superAdminId,
+            rating: 1,
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          }
+        );
+        mockState.museumComments.push(
+          {
+            id: 'c1111111-1111-4111-8111-111111111111',
+            museumId,
+            userId: normalUserId,
+            parentId: null,
+            rootId: null,
+            depth: 0,
+            content: 'Visible top-level comment',
+            status: 'visible',
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          },
+          {
+            id: 'c2222222-2222-4222-8222-222222222222',
+            museumId,
+            userId: adminUserId,
+            parentId: 'c1111111-1111-4111-8111-111111111111',
+            rootId: 'c1111111-1111-4111-8111-111111111111',
+            depth: 1,
+            content: 'Visible reply',
+            status: 'visible',
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          },
+          {
+            id: 'c3333333-3333-4333-8333-333333333333',
+            museumId,
+            userId: superAdminId,
+            parentId: null,
+            rootId: null,
+            depth: 0,
+            content: 'Hidden comment',
+            status: 'hidden',
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          },
+          {
+            id: 'c4444444-4444-4444-8444-444444444444',
+            museumId,
+            userId: normalUserId,
+            parentId: null,
+            rootId: null,
+            depth: 0,
+            content: null,
+            status: 'deleted',
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          },
+          {
+            id: 'c5555555-5555-4555-8555-555555555555',
+            museumId: otherMuseumId,
+            userId: normalUserId,
+            parentId: null,
+            rootId: null,
+            depth: 0,
+            content: 'Other museum comment',
+            status: 'visible',
+            createdAt: defaultDate,
+            updatedAt: defaultDate,
+          }
+        );
+
+        const res = await request(app).get('/api/v1/museums/detail-museum');
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.rating_summary).toEqual({
+          average_rating: 4,
+          rating_count: 2,
+          rating_breakdown: { '1': 0, '2': 0, '3': 1, '4': 0, '5': 1 },
+        });
+        expect(res.body.data.comment_count).toBe(2);
       });
 
       it('returns 400 validation_error when slug is whitespace', async () => {

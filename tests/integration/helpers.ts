@@ -114,6 +114,7 @@ export async function resetTestDatabase(): Promise<void> {
       public.ticket_invoices, public.ticket_order_items, public.ticket_orders,
       public.shop_invoices, public.shop_order_items, public.shop_orders,
       public.cart_items, public.carts, public.media_assets,
+      public.museum_comments, public.museum_ratings,
       public.ticket_types, public.souvenir_products, public.artifacts,
       public.museum_admins, public.museums, public.user_roles, public.users,
       auth.users
@@ -287,6 +288,50 @@ export async function seedMediaAsset(
       mimeType: 'image/png',
       sortOrder: 0,
       isPrimary: false,
+      ...overrides,
+    })
+    .returning();
+  return row;
+}
+
+/** Inserts a `museum_ratings` row for the given museum and user (ensures `public.users` exists). */
+export async function seedRating(
+  museumId: string,
+  userId: string,
+  overrides: Partial<typeof schemaTypes.museumRatings.$inferInsert> = {}
+) {
+  const { db, schema } = requireContext();
+  await seedPublicUser(userId);
+  const [row] = await db
+    .insert(schema.museumRatings)
+    .values({
+      museumId,
+      userId,
+      rating: 5,
+      ...overrides,
+    })
+    .returning();
+  return row;
+}
+
+/** Inserts a `museum_comments` row for the given museum and user (ensures `public.users` exists). */
+export async function seedComment(
+  museumId: string,
+  userId: string,
+  overrides: Partial<typeof schemaTypes.museumComments.$inferInsert> = {}
+) {
+  const { db, schema } = requireContext();
+  await seedPublicUser(userId);
+  const [row] = await db
+    .insert(schema.museumComments)
+    .values({
+      museumId,
+      userId,
+      parentId: null,
+      rootId: null,
+      depth: 0,
+      content: `Comment ${randomUUID().slice(0, 6)}`,
+      status: 'visible',
       ...overrides,
     })
     .returning();
