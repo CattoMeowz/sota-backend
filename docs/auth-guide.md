@@ -14,8 +14,8 @@ How authentication and authorization work in the **application-first** Express b
 
 | Role | Granted by | Scope |
 |---|---|---|
-| `normal_user` | Express provisioning on first authenticated request | Own profile, carts, orders, invoices |
-| `admin_user` | `super_admin` (SQL) | Managed museums, and only while `museum_admins.status = 'active'` |
+| `normal_user` | Express provisioning on first authenticated request | Own profile, carts, orders, invoices, museum ratings, and own museum comments |
+| `admin_user` | `super_admin` (SQL) | Managed museums (catalog, media, orders, stats, comment moderation), and only while `museum_admins.status = 'active'` |
 | `super_admin` | SQL only (first row inserted manually) | Everything |
 
 - `admin_user` alone grants nothing. Management requires **both** the `admin_user` role and an `active` `museum_admins` row (`canManageMuseum(userId, museumId)`).
@@ -31,6 +31,7 @@ How authentication and authorization work in the **application-first** Express b
 - **Profiles:** only `display_name` and `phone` are updatable via `PATCH /api/v1/me`. Ignore or reject any other fields (`id`, timestamps, roles).
 - **Orders, items, invoices, payments, totals, and `entry_code`s** are written only by Express transactional services (`db.transaction(...)`). Never accept totals, `shipping_fee`, `payment_status`, or `entry_code` from clients.
 - **Invoices are immutable** — expose read-only endpoints only; never add update/delete routes.
+- **Ratings & threaded comments:** Any authenticated user can upsert/delete their own rating (`1..5`) and create/edit/soft-delete their own `visible` comments on `published` museums (no verified-visit gate). Public and `/me/*` routes hide `draft`/`archived` museums (`404` or omitted). Author `PATCH`/`DELETE /api/v1/comments/:id` enforces `404` (missing/deleted/draft) → `403 forbidden` (non-owner) → `403 comment_hidden` (moderated). Museum admins moderate via `canManageMuseum()` on `/api/v1/admin/...` routes (toggling `visible` ↔ `hidden` only, never editing user text, and never moderating author-`deleted` comments). Revoking `museum_admins` denies admin comment endpoints (`403 not_museum_admin`) on the very next request.
 - **Secrets stay on the server:** `DATABASE_URL` and any `SUPABASE_S3_*` / `SUPABASE_SECRET_KEY` credentials exist only in server `.env`, never in frontend config.
 - **Admin provisioning** is handled via administrative CLI scripts or SQL seeds: use `npm run admin:create-super` for super admins, `npm run admin:create` for new museum admins, and `npm run admin:grant` to promote existing users. There is no client-facing API endpoint for provisioning privileged roles in this demo.
 
@@ -49,12 +50,13 @@ How authentication and authorization work in the **application-first** Express b
 3. **Buy tickets / checkout** — Frontend calls `POST /api/v1/ticket-orders` or `POST /api/v1/carts/:cartId/checkout` with Bearer token; Express validates, computes totals, runs fake payment, and writes order + invoice in a transaction.
 4. **Manage a museum** — `super_admin` grants `admin_user` and an `active` membership in SQL; the admin signs in via Supabase Auth and calls `/api/v1/admin/...` routes.
 5. **Redeem an entry code** — Museum admin calls `POST /api/v1/admin/ticket-orders/redeem`; Express verifies `canManageMuseum()`.
-6. **Sign out** — Frontend calls `supabase.auth.signOut()` and clears local user/role state.
+6. **Rate & discuss a museum** — Authenticated user calls `PUT /api/v1/museums/:museumId/rating` and `POST /api/v1/museums/:museumId/comments` (optionally with `parent_id`) on a `published` museum; museum admin moderates abusive comments via `GET /api/v1/admin/museums/:museumId/comments` and `PATCH /api/v1/admin/comments/:id` (`canManageMuseum()`).
+7. **Sign out** — Frontend calls `supabase.auth.signOut()` and clears local user/role state.
 
 ## 6. Checklist
 
 - [ ] No `DATABASE_URL`, `service_role`, or S3 secrets in the frontend or any public config.
 - [ ] Every protected Express route verifies the Supabase JWT and enforces ownership or `canManageMuseum()` / `isSuperAdmin()`.
-- [ ] Public catalog routes enforce `museums.status = 'published'` so a published artifact inside a draft museum is never exposed.
-- [ ] No endpoint allows clients to set `user_id`, `roles`, `total_amount`, `shipping_fee`, `payment_status`, or `entry_code`, or modify/delete invoices.
-- [ ] Test as anonymous, `normal_user`, `admin_user`, and `super_admin`; confirm `admin_user` loses access immediately when `museum_admins.status` is revoked.
+- [ ] Public catalog, rating, and comment routes enforce `museums.status = 'published'` so items, ratings, and comments inside a draft/archived museum are never exposed publicly (and public comment trees redact hidden/deleted tombstones without leaking author/content).
+- [ ] No endpoint allows clients to set `user_id`, `roles`, `total_amount`, `shipping_fee`, `payment_status`, `entry_code`, `root_id`, `depth`, `edited_at`, `deleted_at`, `moderated_by`, or `moderated_at`, or modify/delete invoices.
+- [ ] Test as anonymous, `normal_user`, `admin_user`, and `super_admin`; confirm `admin_user` loses access immediately when `museum_admins.status` is revoked (including comment moderation routes).

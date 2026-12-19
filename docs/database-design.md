@@ -11,6 +11,7 @@ Postgres (Supabase-hosted) + Drizzle ORM demo using a traditional **application-
 - Admins manage only museums where they have an `active` membership **and** the `admin_user` role. They cannot change totals, payment status, or issue refunds.
 - The first `super_admin` is inserted by SQL. It creates museums and assigns admins.
 - Catalog rows are archived, never hard-deleted. Users referenced by orders cannot be deleted.
+- Museum ratings (`museum_ratings`) and threaded comments (`museum_comments`) are separate, independent tables. Any authenticated user can rate (1..5, one per user per museum) or post multiple comments/replies (up to depth 5) on any `published` museum without a verified-visit ticket check. Rating summaries and visible comment counts are computed live in Express/Drizzle (no DB triggers or denormalized counters on `museums`).
 
 ## 2. Conventions
 
@@ -33,6 +34,7 @@ Postgres (Supabase-hosted) + Drizzle ORM demo using a traditional **application-
 | `cart_status` | `active`, `converted`, `abandoned` |
 | `shop_order_status` | `pending`, `confirmed`, `shipped`, `completed`, `cancelled` |
 | `admin_membership_status` | `active`, `suspended`, `revoked` |
+| `comment_status` | `visible`, `hidden`, `deleted` |
 
 ## 4. Relationships
 
@@ -54,6 +56,11 @@ erDiagram
   users ||--o{ carts : owns
   carts ||--o{ cart_items : has
   souvenir_products ||--o{ cart_items : added
+  museums ||--o{ museum_ratings : rated_by
+  users ||--o{ museum_ratings : rates
+  museums ||--o{ museum_comments : receives
+  users ||--o{ museum_comments : writes
+  museum_comments ||--o{ museum_comments : replies
 ```
 
 ## 5. Tables
@@ -93,13 +100,18 @@ erDiagram
 
 **`shop_invoices`** — `id`; `order_id` uuid unique FK `shop_orders(id)` restrict; `invoice_number` unique; `issued_at`; `billing_name`; `billing_email`; `total_amount`; `currency`.
 
+**`museum_ratings`** — `id`; `museum_id` FK `museums(id)` restrict; `user_id` FK `users(id)` cascade; `rating` smallint `CHECK (rating >= 1 AND rating <= 5)`; timestamps. Unique `(museum_id, user_id)` (one rating per user per museum; supports atomic upsert and hard-delete by owner).
+
+**`museum_comments`** — `id`; `museum_id` FK `museums(id)` restrict; `user_id` FK `users(id)` cascade; `parent_id` FK `museum_comments(id)` cascade (nullable, `NULL` for top-level); `root_id` FK `museum_comments(id)` cascade (nullable, `NULL` for top-level and set to the top-level `id` for all nested replies); `depth` smallint default `0` `CHECK (depth >= 0 AND depth <= 5)`; `content` text (nullable; `NULL` iff `status = 'deleted'`); `status` `comment_status` default `visible`; `edited_at` timestamptz (nullable, set only on author edits); `deleted_at` timestamptz (nullable, set on author soft-delete); `moderated_by` FK `users(id)` set null (nullable); `moderated_at` timestamptz (nullable); `moderation_reason` text (nullable); timestamps. Express never hard-deletes rows; author deletion soft-tombstones (`status = 'deleted'`, `content = NULL`, `deleted_at = now()`) to keep reply threads intact, and public reads redact/prune non-visible nodes in Express.
+
 Sandbox shop orders additionally keep a unique `vnpay_cart_id`, a payment expiry, billing email for deferred invoicing and a unique gateway transaction number after success. The checkout transaction reserves stock and leaves the order pending/unpaid. A final verified IPN confirms and invoices the order or cancels it and returns the reservation. Repeated callbacks cannot repeat those changes. A local expiry alone does not release stock, because it cannot establish the gateway outcome. Use sandbox-only inventory and reconcile missing IPNs before restoring a reservation.
 
 ## 6. Indexes and constraints
 
-- FK indexes: `artifacts(museum_id)`, `souvenir_products(museum_id)`, `ticket_types(museum_id)`, `ticket_orders(user_id, created_at desc)`, `ticket_orders(museum_id, visit_date, time_slot, status)`, `ticket_order_items(ticket_order_id)`, `ticket_order_items(ticket_type_id)`, `cart_items(cart_id)`, `cart_items(product_id)`, `shop_orders(user_id, created_at desc)`, `shop_orders(museum_id, created_at desc)`, `shop_orders(museum_id, completed_at desc) WHERE completed_at IS NOT NULL`, `shop_order_items(order_id)`, `shop_order_items(product_id)`, `media_assets(museum_id, entity_type, entity_id, sort_order)`, `museum_admins(user_id, status)`.
+- FK indexes: `artifacts(museum_id)`, `souvenir_products(museum_id)`, `ticket_types(museum_id)`, `ticket_orders(user_id, created_at desc)`, `ticket_orders(museum_id, visit_date, time_slot, status)`, `ticket_order_items(ticket_order_id)`, `ticket_order_items(ticket_type_id)`, `cart_items(cart_id)`, `cart_items(product_id)`, `shop_orders(user_id, created_at desc)`, `shop_orders(museum_id, created_at desc)`, `shop_orders(museum_id, completed_at desc) WHERE completed_at IS NOT NULL`, `shop_order_items(order_id)`, `shop_order_items(product_id)`, `media_assets(museum_id, entity_type, entity_id, sort_order)`, `museum_admins(user_id, status)`, `museum_ratings(museum_id, rating)`, `museum_ratings(user_id, updated_at desc)`, `museum_comments(museum_id, created_at desc, id) WHERE parent_id IS NULL`, `museum_comments(root_id, created_at, id) WHERE root_id IS NOT NULL`, `museum_comments(root_id) WHERE root_id IS NOT NULL AND status = 'visible'`, `museum_comments(parent_id) WHERE parent_id IS NOT NULL`, `museum_comments(museum_id, status, created_at desc)`, `museum_comments(user_id, created_at desc)`.
 - Public catalog: `museums(status, created_at)`, `artifacts(museum_id, status, created_at)`, `souvenir_products(museum_id, status, created_at)`.
-- Partial unique: `carts(user_id, museum_id) WHERE status = 'active'`; `media_assets(entity_type, entity_id) WHERE is_primary`; `artifacts(museum_id, inventory_code) WHERE inventory_code IS NOT NULL`; `souvenir_products(museum_id, sku) WHERE sku IS NOT NULL`; `artifacts(source_system, source_id) WHERE source_system IS NOT NULL AND source_id IS NOT NULL`.
+- Unique & partial unique: `museum_ratings(museum_id, user_id)`; `carts(user_id, museum_id) WHERE status = 'active'`; `media_assets(entity_type, entity_id) WHERE is_primary`; `artifacts(museum_id, inventory_code) WHERE inventory_code IS NOT NULL`; `souvenir_products(museum_id, sku) WHERE sku IS NOT NULL`; `artifacts(source_system, source_id) WHERE source_system IS NOT NULL AND source_id IS NOT NULL`.
+- `museum_comments` invariants: `depth` between `0` and `5`; top-level rows have `depth = 0 AND parent_id IS NULL AND root_id IS NULL` while replies have `depth > 0 AND parent_id IS NOT NULL AND root_id IS NOT NULL`; `parent_id <> id`; `deleted` rows have `content IS NULL AND deleted_at IS NOT NULL` while non-deleted rows have trimmed non-empty `content` (`<= 2000` chars) and `deleted_at IS NULL`; non-null `moderation_reason` is trimmed non-empty (`<= 500` chars).
 - `ticket_orders.entry_code` is `UNIQUE`; multiple `NULL`s are allowed.
 - Quantities are positive; prices, fees, and totals are non-negative.
 - Status transitions are enforced in Express services, not by CHECKs.
@@ -121,6 +133,8 @@ Sandbox shop orders additionally keep a unique `vnpay_cart_id`, a payment expiry
 | Media writes | — | — | Managed museums | Read/Write |
 | Carts/cart items | — | CRUD own | Own only | CRUD |
 | Ticket/shop orders, invoices | — | Read own + create/cancel own via service | Read/Manage managed museums | Read/Manage all |
+| Museum ratings | Read aggregates on published museums | Read aggregates + upsert/delete/read own on published museums | Same as `normal_user` | Same as `normal_user` |
+| Museum comments | Read visible tree (redacted tombstones if visible descendants) on published museums | Read + create/edit/soft-delete own visible on published museums | Read all & moderate (`visible` ↔ `hidden`) in managed museums | Read all & moderate all |
 | Direct order/invoice field overrides | — | — | — | — |
 
 - Public catalog queries must require `museums.status = 'published'`; a published artifact in a draft museum is not public.
@@ -155,6 +169,8 @@ All multi-row and state-transition writes run inside `db.transaction(...)` with 
 
 **Cancel ticket/shop order** — owner or museum admin; allowed while `confirmed` (ticket orders only before `visit_date` in `Asia/Ho_Chi_Minh`; shop orders only before `shipped`). Set `cancelled`; restore stock for shop orders. No refunds.
 
+**Museum ratings & threaded comments (Express + Drizzle)** — live `GROUP BY` aggregates on `museum_ratings` (`average_rating`, `rating_count`, `rating_breakdown`) and `COUNT(*)` on visible `museum_comments` (`comment_count`) with zero triggers. Rating writes use `INSERT ... ON CONFLICT (museum_id, user_id) DO UPDATE`. Reply creation locks the parent row `FOR UPDATE` in `db.transaction(...)` (verifying same museum, `status = 'visible'`, and `depth < 5`). Author edit/delete and admin moderation lock the target comment row `FOR UPDATE` in `db.transaction(...)`; public comment listings load paginated top-level threads and all descendants in 2 flat queries using `root_id` (zero N+1, zero recursive CTEs) and prune/redact non-visible nodes in memory.
+
 A shared `invoice_seq` sequence plus the `TKT-`/`SHP-` prefixes keeps invoice numbers globally unique.
 
 ## 9. Storage
@@ -167,4 +183,4 @@ A shared `invoice_seq` sequence plus the `TKT-`/`SHP-` prefixes keeps invoice nu
 
 ## 10. Out of scope
 
-Real payments/webhooks, refunds, multi-currency/tax, audit log, membership history, account deletion/anonymization, stock reservations/history, capacity limits and configurable slots, multi-museum orders, per-person QR codes, notifications, search, backups/PITR.
+Real payments/webhooks, refunds, multi-currency/tax, audit log, membership history, account deletion/anonymization, stock reservations/history, capacity limits and configurable slots, multi-museum orders, per-person QR codes, verified-visit rating/comment gating, comment likes/reactions/media uploads, notifications, search, backups/PITR.

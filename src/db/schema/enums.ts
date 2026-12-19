@@ -51,3 +51,9 @@ export const adminMembershipStatusEnum = pgEnum('admin_membership_status', [
   'suspended',
   'revoked',
 ]);
+
+export const commentStatusEnum = pgEnum('comment_status', [
+  'visible',
+  'hidden',
+  'deleted',
+]);

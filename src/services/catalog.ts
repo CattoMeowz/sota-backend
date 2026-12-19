@@ -27,6 +27,13 @@ import type {
   PatchProductBody,
   PatchTicketTypeBody,
 } from '../lib/validation';
+import { getMuseumVisibleCommentCount } from './comments';
+import {
+  attachMuseumRatingSummaries,
+  getMuseumRatingBreakdown,
+  type CompactRatingSummary,
+  type FullRatingSummary,
+} from './ratings';
 
 export interface PublicMuseumItem {
   id: string;
@@ -105,14 +112,20 @@ export interface PublicTicketTypeItem {
   updated_at: Date;
 }
 
+export interface PublicMuseumWithRatingItem extends PublicMuseumItem {
+  rating_summary: CompactRatingSummary;
+}
+
 export interface PublicMuseumDetail extends PublicMuseumItem {
+  rating_summary: FullRatingSummary;
+  comment_count: number;
   artifacts: PublicArtifactWithMediaItem[];
   souvenir_products: PublicSouvenirProductWithMediaItem[];
   ticket_types: PublicTicketTypeItem[];
 }
 
 export interface ListPublicMuseumsResult {
-  museums: PublicMuseumItem[];
+  museums: PublicMuseumWithRatingItem[];
   total: number;
 }
 
@@ -314,13 +327,15 @@ export async function listPublicMuseums(
     .limit(limit)
     .offset(offset);
 
+  const museumsWithRatings = await attachMuseumRatingSummaries(museumRows);
+
   return {
-    museums: museumRows,
+    museums: museumsWithRatings,
     total: Number(total),
   };
 }
 
-/** Fetches a published museum by slug with its published artifacts, published souvenir products, and available ticket types. */
+/** Fetches a published museum by slug with its rating summary, visible comment count, published artifacts, published souvenir products, and available ticket types. */
 export async function getPublicMuseumBySlug(
   slug: string
 ): Promise<PublicMuseumDetail> {
@@ -333,7 +348,13 @@ export async function getPublicMuseumBySlug(
     throw new NotFoundError('Museum not found');
   }
 
-  const [artifactRows, productRows, ticketTypeRows] = await Promise.all([
+  const [
+    artifactRows,
+    productRows,
+    ticketTypeRows,
+    ratingSummary,
+    commentCount,
+  ] = await Promise.all([
     db
       .select(publicArtifactFields)
       .from(artifacts)
@@ -361,6 +382,8 @@ export async function getPublicMuseumBySlug(
         )
       )
       .orderBy(desc(ticketTypes.createdAt), asc(ticketTypes.id)),
+    getMuseumRatingBreakdown(museum.id),
+    getMuseumVisibleCommentCount(museum.id),
   ]);
 
   const [artifactsWithMedia, productsWithMedia] = await Promise.all([
@@ -370,6 +393,8 @@ export async function getPublicMuseumBySlug(
 
   return {
     ...museum,
+    rating_summary: ratingSummary,
+    comment_count: commentCount,
     artifacts: artifactsWithMedia,
     souvenir_products: productsWithMedia,
     ticket_types: ticketTypeRows,
