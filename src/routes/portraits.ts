@@ -1,79 +1,66 @@
 import { Router } from 'express';
-import sharp from 'sharp';
-import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
-import { requireAuth } from '../middleware/auth';
-import { getSupabaseStorageClient } from '../lib/storage';
-import { env } from '../config/env';
-import { ValidationError } from '../lib/errors';
+import multer from 'multer';
+import { BadRequestError } from '../lib/errors';
 import { sendSuccess } from '../lib/response';
+import {
+  idParamSchema,
+  photoKindParamSchema,
+  type PhotoKindParam,
+} from '../lib/validation';
+import { requireAuth } from '../middleware/auth';
+import { getValidated, validate } from '../middleware/validate';
+import {
+  deleteMemberPhoto,
+  getMemberPhotos,
+  uploadMemberPhoto,
+} from '../services/portraits';
 
 export const portraits = Router();
-const bucket = () =>
-  getSupabaseStorageClient().storage.from(env.museumMediaBucket);
-async function photos(id: string) {
-  const folder = 'member-photos/' + id;
-  const { data, error } = await bucket().list(folder, {
-    limit: 100,
-    sortBy: { column: 'created_at', order: 'desc' },
-  });
-  if (error) throw error;
-  const paths = data.map((item) => item.name);
-  const url = (key: string) => {
-    const path = paths.find((s) => s.startsWith(key + '-'));
-    return path
-      ? bucket().getPublicUrl(folder + '/' + path).data.publicUrl
-      : null;
-  };
-  return {
-    folder,
-    paths,
-    images: { avatar: url('avatar'), cover: url('cover') },
-  };
-}
-portraits.get('/members/:id/photos', async (req, res) => {
-  const id = z.string().uuid().parse(req.params.id);
-  sendSuccess(res, (await photos(id)).images);
+
+const MAX_PHOTO_FILE_SIZE = 12 * 1024 * 1024; // 12 MB
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_PHOTO_FILE_SIZE },
 });
-portraits.put('/me/photos/:kind', requireAuth, async (req, res) => {
-  const id = req.auth!.userId;
-  const kind = z.enum(['cover', 'avatar']).parse(req.params.kind);
-  const { image } = z
-    .object({ image: z.string().max(950000).nullable() })
-    .strict()
-    .parse(req.body);
-  const { folder, paths } = await photos(id);
-  const previous = paths
-    .filter((p) => p.startsWith(kind + '-'))
-    .map((p) => folder + '/' + p);
-  if (image !== null) {
-    let bytes: Buffer;
-    try {
-      const input = sharp(Buffer.from(image, 'base64'), {
-        limitInputPixels: 8000000,
-      });
-      if (!['jpeg', 'png', 'webp'].includes((await input.metadata()).format))
-        throw Error();
-      bytes = await input
-        .rotate()
-        .resize(kind === 'avatar' ? 480 : 1600, kind === 'avatar' ? 480 : 640, {
-          fit: 'cover',
-        })
-        .webp({ quality: 85 })
-        .toBuffer();
-    } catch {
-      throw new ValidationError('Invalid photo');
+
+portraits.get(
+  '/members/:id/photos',
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    const { params } = getValidated<unknown, unknown, { id: string }>(req);
+    const images = await getMemberPhotos(params.id);
+    res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    sendSuccess(res, images);
+  }
+);
+
+portraits.put(
+  '/me/photos/:kind',
+  requireAuth,
+  upload.single('file'),
+  validate({ params: photoKindParamSchema }),
+  async (req, res) => {
+    if (!req.file) {
+      throw new BadRequestError('File is required', 'file_required');
     }
-    const { error } = await bucket().upload(
-      folder + '/' + kind + '-' + randomUUID() + '.webp',
-      bytes,
-      { contentType: 'image/webp' },
+    const { params } = getValidated<unknown, unknown, PhotoKindParam>(req);
+    const images = await uploadMemberPhoto(
+      req.auth!.userId,
+      params.kind,
+      req.file.buffer
     );
-    if (error) throw error;
+    sendSuccess(res, images);
   }
-  if (previous.length) {
-    const { error } = await bucket().remove(previous);
-    if (error) throw error;
+);
+
+portraits.delete(
+  '/me/photos/:kind',
+  requireAuth,
+  validate({ params: photoKindParamSchema }),
+  async (req, res) => {
+    const { params } = getValidated<unknown, unknown, PhotoKindParam>(req);
+    const images = await deleteMemberPhoto(req.auth!.userId, params.kind);
+    sendSuccess(res, images);
   }
-  sendSuccess(res, (await photos(id)).images);
-});
+);

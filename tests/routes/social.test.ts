@@ -70,6 +70,11 @@ describe('social reactions & notifications routes', () => {
       .post('/api/v1/reactions/summary')
       .send({ ids: ['not-a-uuid'] });
     expect(bad.status).toBe(400);
+
+    const extraField = await request(app())
+      .post('/api/v1/reactions/summary')
+      .send({ ids: [COMMENT_ID], extra: true });
+    expect(extraField.status).toBe(400);
   });
 
   it('requires auth for /me/reactions/summary and returns user totals', async () => {
@@ -87,6 +92,12 @@ describe('social reactions & notifications routes', () => {
       .send({ ids: [COMMENT_ID] });
     expect(ok.status).toBe(200);
     expect(ok.body.data).toEqual(sample);
+
+    const extraField = await request(app())
+      .post('/api/v1/me/reactions/summary')
+      .set(AUTH)
+      .send({ ids: [COMMENT_ID], unexpected: 'nope' });
+    expect(extraField.status).toBe(400);
   });
 
   it('sets, switches, and removes a comment reaction inside a transaction', async () => {
@@ -141,12 +152,12 @@ describe('social reactions & notifications routes', () => {
     expect(unauth.status).toBe(401);
 
     const payload = {
-      cursor: '2026-12-20T05:00:00.000Z',
+      cursor: '2026-12-20T05:00:00.123456Z',
       items: [
         {
           target: COMMENT_ID,
           actor_id: randomUUID(),
-          name: 'Minh Anh',
+          name: null,
           slug: 'hirshhorn-museum-and-sculpture-garden',
           at: '2026-12-20T04:55:00.000Z',
           kind: 'love',
@@ -169,11 +180,18 @@ describe('social reactions & notifications routes', () => {
       .send({ cursor: payload.cursor });
     expect(markOk.status).toBe(204);
 
-    const markBad = await request(app())
-      .put('/api/v1/me/notifications/read')
-      .set(AUTH)
-      .send({ cursor: 'not-a-timestamp' });
-    expect(markBad.status).toBe(400);
+    for (const invalidBody of [
+      { cursor: 'not-a-timestamp' },
+      { cursor: '1' },
+      { cursor: '2026-12-20 05:00:00+00' },
+      { cursor: payload.cursor, extra: true },
+    ]) {
+      const markBad = await request(app())
+        .put('/api/v1/me/notifications/read')
+        .set(AUTH)
+        .send(invalidBody);
+      expect(markBad.status).toBe(400);
+    }
   });
 });
 

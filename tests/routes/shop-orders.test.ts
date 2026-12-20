@@ -230,8 +230,13 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
 
     if (tableName === 'shop_order_items') {
       let list = [...mockState.shopOrderItems];
+      const inOrderIds = filters.in.order_id ?? filters.in.orderId;
       const orderIdFilter = filters.eq.orderId ?? filters.eq.order_id;
-      if (orderIdFilter) {
+      if (inOrderIds && Array.isArray(inOrderIds)) {
+        list = list.filter((i) =>
+          inOrderIds.includes(i.orderId ?? i.order_id)
+        );
+      } else if (orderIdFilter) {
         list = list.filter((i) => (i.orderId ?? i.order_id) === orderIdFilter);
       }
       return list;
@@ -1877,6 +1882,67 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.data.status).toBe('shipped');
+    });
+
+    it('includes order items per order on GET /api/v1/shop-orders including cancelled orders', async () => {
+      const orderA = randomUUID();
+      const orderB = randomUUID();
+      const otherOrder = randomUUID();
+      const productId = randomUUID();
+
+      seedShopOrder({
+        id: orderA,
+        userId: validUserId,
+        museumId: validMuseumId,
+        status: 'cancelled',
+      });
+      seedShopOrder({
+        id: orderB,
+        userId: validUserId,
+        museumId: validMuseumId,
+        status: 'confirmed',
+      });
+      seedShopOrder({
+        id: otherOrder,
+        userId: randomUUID(),
+        museumId: validMuseumId,
+        status: 'confirmed',
+      });
+
+      mockState.shopOrderItems.push(
+        {
+          id: randomUUID(),
+          orderId: orderA,
+          productId,
+          productName: 'Apollo Postcard',
+          unitPrice: '50000.00',
+          quantity: 2,
+          lineTotal: '100000.00',
+          createdAt: new Date('2026-12-20T01:00:00Z'),
+        },
+        {
+          id: randomUUID(),
+          orderId: otherOrder,
+          productId,
+          productName: 'Foreign Item',
+          unitPrice: '90000.00',
+          quantity: 1,
+          lineTotal: '90000.00',
+          createdAt: new Date('2026-12-20T02:00:00Z'),
+        }
+      );
+
+      const res = await request(app)
+        .get('/api/v1/shop-orders')
+        .set('Authorization', `Bearer ${validToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(2);
+      const foundA = res.body.data.find((o: any) => o.id === orderA);
+      const foundB = res.body.data.find((o: any) => o.id === orderB);
+      expect(foundA.items).toHaveLength(1);
+      expect(foundA.items[0].product_name).toBe('Apollo Postcard');
+      expect(foundB.items).toEqual([]);
     });
   });
 });

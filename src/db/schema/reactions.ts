@@ -1,12 +1,26 @@
+import { sql } from 'drizzle-orm';
 import {
+  check,
   pgTable,
-  uuid,
+  primaryKey,
   text,
   timestamp,
-  primaryKey,
+  uuid,
 } from 'drizzle-orm/pg-core';
-import { users } from './users';
 import { museumComments } from './museum-comments';
+import { users } from './users';
+
+export const REACTION_KINDS = [
+  'like',
+  'love',
+  'care',
+  'laugh',
+  'wow',
+  'sad',
+  'angry',
+] as const;
+
+export type ReactionKind = (typeof REACTION_KINDS)[number];
 
 export const reactions = pgTable(
   'comment_reactions',
@@ -22,7 +36,13 @@ export const reactions = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.commentId, t.userId] })],
+  (t) => [
+    primaryKey({ columns: [t.commentId, t.userId] }),
+    check(
+      'comment_reactions_kind_check',
+      sql`${t.kind} IN ('like', 'love', 'care', 'laugh', 'wow', 'sad', 'angry')`
+    ),
+  ]
 ).enableRLS();
 
 export const inboxReads = pgTable('community_inbox_reads', {

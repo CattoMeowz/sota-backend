@@ -12,4 +12,6 @@ export const env = {
     process.env.SUPABASE_MUSEUM_MEDIA_BUCKET?.trim() || 'museum-media',
   souvenirMediaBucket:
     process.env.SUPABASE_SOUVENIR_MEDIA_BUCKET?.trim() || 'souvenir-media',
+  communityMediaBucket:
+    process.env.SUPABASE_COMMUNITY_MEDIA_BUCKET?.trim() || 'community-media',
 };

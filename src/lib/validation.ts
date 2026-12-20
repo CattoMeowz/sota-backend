@@ -4,6 +4,7 @@ import {
   COMMENT_MODERATION_REASON_MAX_LENGTH,
 } from '../db/schema/museum-comments';
 import { RATING_MAX, RATING_MIN } from '../db/schema/museum-ratings';
+import { REACTION_KINDS } from '../db/schema/reactions';
 import { TICKET_TIME_SLOTS } from '../db/schema/ticket-orders';
 import {
   DEFAULT_PAGINATION_LIMIT,
@@ -359,4 +360,61 @@ export const myMuseumFilterQuerySchema = paginationQuerySchema.extend({
 });
 
 export type MyMuseumFilterQuery = z.infer<typeof myMuseumFilterQuerySchema>;
+
+export const reactionsSummaryBodySchema = z
+  .object({
+    ids: z.array(uuidSchema).min(1).max(100),
+  })
+  .strict();
+
+export type ReactionsSummaryBody = z.infer<typeof reactionsSummaryBodySchema>;
+
+export const putReactionBodySchema = z
+  .object({
+    kind: z.enum(REACTION_KINDS).nullable(),
+  })
+  .strict();
+
+export type PutReactionBody = z.infer<typeof putReactionBodySchema>;
+
+export const notificationsReadBodySchema = z
+  .object({
+    cursor: z.iso.datetime({ offset: true }),
+  })
+  .strict();
+
+export type NotificationsReadBody = z.infer<
+  typeof notificationsReadBodySchema
+>;
+
+export const photoKindParamSchema = z.object({
+  kind: z.enum(['avatar', 'cover']),
+});
+
+export type PhotoKindParam = z.infer<typeof photoKindParamSchema>;
+
+export const attachmentKindParamSchema = z.object({
+  kind: z.enum(['webp', 'txt']),
+});
+
+export type AttachmentKindParam = z.infer<typeof attachmentKindParamSchema>;
+
+export const attachmentNameSchema = z
+  .string()
+  .regex(/^[a-f0-9-]{36}\.(webp|txt)$/, 'Invalid attachment filename');
+
+export const attachmentNameParamSchema = z.object({
+  name: attachmentNameSchema,
+});
+
+export type AttachmentNameParam = z.infer<typeof attachmentNameParamSchema>;
+
+export const attachmentDownloadParamSchema = z.object({
+  user: uuidSchema,
+  name: attachmentNameSchema,
+});
+
+export type AttachmentDownloadParam = z.infer<
+  typeof attachmentDownloadParamSchema
+>;
 

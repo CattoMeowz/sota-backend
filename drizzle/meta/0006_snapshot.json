@@ -1,5 +1,5 @@
 {
-  "id": "66a60dd7-44d8-439c-a867-fdecad47b3a0",
+  "id": "7c7612a4-5494-4b41-9cb2-93d5f8e03dcc",
   "prevId": "1e9c031d-33bf-40ef-ad3d-2751ff7afe83",
   "version": "7",
   "dialect": "postgresql",
@@ -22,6 +22,18 @@
         },
         "phone": {
           "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "avatar_path": {
+          "name": "avatar_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cover_path": {
+          "name": "cover_path",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -2868,7 +2880,12 @@
       },
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "comment_reactions_kind_check": {
+          "name": "comment_reactions_kind_check",
+          "value": "\"comment_reactions\".\"kind\" IN ('like', 'love', 'care', 'laugh', 'wow', 'sad', 'angry')"
+        }
+      },
       "isRLSEnabled": true
     }
   },
