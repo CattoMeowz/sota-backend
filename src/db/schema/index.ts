@@ -18,3 +18,4 @@ export * from './shop-order-items';
 export * from './shop-invoices';
 export * from './museum-ratings';
 export * from './museum-comments';
+export * from './reactions';
