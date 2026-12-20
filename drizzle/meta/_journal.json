@@ -43,6 +43,13 @@
       "when": 1797611290121,
       "tag": "0005_glossy_mentor",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797749946108,
+      "tag": "0006_community_reactions",
+      "breakpoints": true
     }
   ]
 }

@@ -83,3 +83,123 @@ export async function deleteMedia(
     console.error('Storage delete failed (best-effort):', error);
   }
 }
+
+/** Strict delete for user-initiated removal: throws if Supabase Storage reports an error. */
+export async function removeMediaStrict(
+  bucket: string,
+  storagePath: string
+): Promise<void> {
+  const { error } = await getSupabaseStorageClient()
+    .storage.from(bucket)
+    .remove([storagePath]);
+
+  if (error) {
+    throw new Error('Storage delete failed', { cause: error });
+  }
+}
+
+/** Returns the public URL for an object in a public Supabase Storage bucket. */
+export function getPublicMediaUrl(bucket: string, storagePath: string): string {
+  return getSupabaseStorageClient()
+    .storage.from(bucket)
+    .getPublicUrl(storagePath).data.publicUrl;
+}
+
+function isStorageNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const candidate = error as {
+    statusCode?: unknown;
+    status?: unknown;
+    message?: unknown;
+  };
+  if (candidate.statusCode === '404' || candidate.status === 404) {
+    return true;
+  }
+  if (
+    typeof candidate.message === 'string' &&
+    /not\s*found/i.test(candidate.message)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Downloads binary media data from Supabase Storage; returns `null` when missing. */
+export async function downloadMedia(
+  bucket: string,
+  storagePath: string
+): Promise<Buffer | null> {
+  const client = getSupabaseStorageClient();
+  let result: { data: Blob | null; error: unknown };
+  try {
+    result = await client.storage.from(bucket).download(storagePath);
+  } catch (err) {
+    if (isStorageNotFoundError(err)) {
+      return null;
+    }
+    throw new Error('Storage download failed', { cause: err });
+  }
+
+  if (result.error) {
+    if (isStorageNotFoundError(result.error)) {
+      return null;
+    }
+    throw new Error('Storage download failed', { cause: result.error });
+  }
+
+  if (!result.data) {
+    return null;
+  }
+
+  return Buffer.from(await result.data.arrayBuffer());
+}
+
+export interface StoredMediaEntry {
+  name: string;
+  size: number;
+}
+
+/** Lists objects inside a Supabase Storage folder with byte sizes. */
+export async function listMedia(
+  bucket: string,
+  folder: string,
+  options: { limit?: number; search?: string } = {}
+): Promise<StoredMediaEntry[]> {
+  const client = getSupabaseStorageClient();
+  const { data, error } = await client.storage.from(bucket).list(folder, {
+    limit: options.limit ?? 1000,
+    ...(options.search ? { search: options.search } : {}),
+  });
+
+  if (error) {
+    throw new Error('Storage list failed', { cause: error });
+  }
+
+  return (data ?? []).map((item) => ({
+    name: item.name,
+    size: Number((item.metadata as { size?: unknown } | null)?.size ?? 0),
+  }));
+}
+
+/** Best-effort batch delete: logs failure but never throws. */
+export async function deleteMediaBatch(
+  bucket: string,
+  storagePaths: string[]
+): Promise<void> {
+  if (storagePaths.length === 0) {
+    return;
+  }
+  try {
+    const { error } = await getSupabaseStorageClient()
+      .storage.from(bucket)
+      .remove(storagePaths);
+
+    if (error) {
+      console.error('Storage batch delete failed (best-effort):', error.message);
+    }
+  } catch (error) {
+    console.error('Storage batch delete failed (best-effort):', error);
+  }
+}

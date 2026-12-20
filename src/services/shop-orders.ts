@@ -460,8 +460,21 @@ export async function listUserShopOrders(
     .limit(limit)
     .offset(offset);
 
+  // Fetch only the current member's page in one query, including cancelled purchases.
+  const byOrder = new Map<string, FormattedShopOrderItem[]>();
+  if (rows.length) {
+    const lines = await db.select().from(shopOrderItems)
+      .where(inArray(shopOrderItems.orderId, rows.map(row => row.id)))
+      .orderBy(asc(shopOrderItems.createdAt), asc(shopOrderItems.id));
+    for (const line of lines) {
+      const group = byOrder.get(line.orderId) ?? [];
+      group.push(formatShopOrderItem(line));
+      byOrder.set(line.orderId, group);
+    }
+  }
+
   return {
-    orders: rows.map((row) => formatShopOrder(row)),
+    orders: rows.map((row) => formatShopOrder(row, byOrder.get(row.id))),
     total: Number(total),
   };
 }

@@ -30,6 +30,10 @@ import type {
   PatchCommentBody,
   PublicCommentsQuery,
 } from '../lib/validation';
+import {
+  cleanupUnusedUserAttachments,
+  extractOwnedAttachmentNames,
+} from './community-attachments';
 
 export type CommentStatus = 'visible' | 'hidden' | 'deleted';
 
@@ -508,7 +512,7 @@ export async function updateMuseumComment(
   commentId: string,
   data: PatchCommentBody
 ): Promise<UserMuseumComment> {
-  return db.transaction(async (tx) => {
+  const { previousContent, result } = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select()
       .from(museumComments)
@@ -559,20 +563,36 @@ export async function updateMuseumComment(
       .limit(1);
 
     return {
-      id: updated.id,
-      museum_id: updated.museumId,
-      parent_id: updated.parentId,
-      root_id: updated.rootId,
-      depth: updated.depth,
-      user_id: updated.userId,
-      author_display_name: author?.displayName ?? null,
-      content: updated.content as string,
-      status: updated.status as 'visible' | 'hidden',
-      edited_at: updated.editedAt,
-      created_at: updated.createdAt,
-      updated_at: updated.updatedAt,
+      previousContent: existing.content,
+      result: {
+        id: updated.id,
+        museum_id: updated.museumId,
+        parent_id: updated.parentId,
+        root_id: updated.rootId,
+        depth: updated.depth,
+        user_id: updated.userId,
+        author_display_name: author?.displayName ?? null,
+        content: updated.content as string,
+        status: updated.status as 'visible' | 'hidden',
+        edited_at: updated.editedAt,
+        created_at: updated.createdAt,
+        updated_at: updated.updatedAt,
+      },
     };
   });
+
+  const previousFiles = extractOwnedAttachmentNames(userId, previousContent);
+  if (previousFiles.length > 0) {
+    const nextFiles = new Set(
+      extractOwnedAttachmentNames(userId, data.content)
+    );
+    const removed = previousFiles.filter((name) => !nextFiles.has(name));
+    if (removed.length > 0) {
+      await cleanupUnusedUserAttachments(userId, removed);
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -584,7 +604,7 @@ export async function deleteMuseumComment(
   userId: string,
   commentId: string
 ): Promise<{ id: string; deleted: boolean }> {
-  return db.transaction(async (tx) => {
+  const { previousContent } = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select()
       .from(museumComments)
@@ -628,8 +648,15 @@ export async function deleteMuseumComment(
       })
       .where(eq(museumComments.id, commentId));
 
-    return { id: commentId, deleted: true };
+    return { previousContent: existing.content };
   });
+
+  const removed = extractOwnedAttachmentNames(userId, previousContent);
+  if (removed.length > 0) {
+    await cleanupUnusedUserAttachments(userId, removed);
+  }
+
+  return { id: commentId, deleted: true };
 }
 
 /**

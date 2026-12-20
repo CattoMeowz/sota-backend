@@ -24,6 +24,7 @@ export interface IntegrationContext {
 
 let cachedContext: IntegrationContext | null = null;
 let initPromise: Promise<IntegrationContext> | null = null;
+const mockStorageObjects = new Map<string, Buffer>();
 
 /**
  * Lazily initializes Express and Drizzle against the validated `TEST_DATABASE_URL`.
@@ -50,9 +51,51 @@ export async function initIntegrationContext(): Promise<IntegrationContext> {
     };
     const mockStorageClient = {
       storage: {
-        from: vi.fn(() => ({
-          upload: vi.fn(async () => ({ error: null })),
-          remove: vi.fn(async () => ({ error: null })),
+        from: vi.fn((bucket: string) => ({
+          upload: vi.fn(async (path: string, data: Buffer | Uint8Array) => {
+            mockStorageObjects.set(`${bucket}/${path}`, Buffer.from(data));
+            return { data: { path }, error: null };
+          }),
+          download: vi.fn(async (path: string) => {
+            const bytes = mockStorageObjects.get(`${bucket}/${path}`);
+            if (!bytes) {
+              return {
+                data: null,
+                error: { statusCode: '404', message: 'Object not found' },
+              };
+            }
+            return { data: new Blob([new Uint8Array(bytes)]), error: null };
+          }),
+          remove: vi.fn(async (paths: string[]) => {
+            for (const path of paths) {
+              mockStorageObjects.delete(`${bucket}/${path}`);
+            }
+            return { data: [], error: null };
+          }),
+          list: vi.fn(
+            async (
+              folder: string,
+              opts?: { limit?: number; search?: string }
+            ) => {
+              const prefix = `${bucket}/${folder}/`;
+              const items: Array<{ name: string; metadata: { size: number } }> =
+                [];
+              for (const [key, bytes] of mockStorageObjects.entries()) {
+                if (!key.startsWith(prefix)) continue;
+                const rest = key.slice(prefix.length);
+                if (rest.includes('/')) continue;
+                if (opts?.search && !rest.includes(opts.search)) continue;
+                items.push({ name: rest, metadata: { size: bytes.length } });
+              }
+              return {
+                data: items.slice(0, opts?.limit ?? 1000),
+                error: null,
+              };
+            }
+          ),
+          getPublicUrl: vi.fn((path: string) => ({
+            data: { publicUrl: `https://storage.test/${bucket}/${path}` },
+          })),
         })),
       },
     } as unknown as SupabaseClient;
@@ -108,12 +151,14 @@ function requireContext(): IntegrationContext {
 export async function resetTestDatabase(): Promise<void> {
   const { db, tokens } = requireContext();
   tokens.clear();
+  mockStorageObjects.clear();
 
   await db.execute(sql`
     TRUNCATE TABLE
       public.ticket_invoices, public.ticket_order_items, public.ticket_orders,
       public.shop_invoices, public.shop_order_items, public.shop_orders,
       public.cart_items, public.carts, public.media_assets,
+      public.comment_reactions, public.community_inbox_reads,
       public.museum_comments, public.museum_ratings,
       public.ticket_types, public.souvenir_products, public.artifacts,
       public.museum_admins, public.museums, public.user_roles, public.users,

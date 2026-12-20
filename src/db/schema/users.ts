@@ -12,5 +12,7 @@ export const users = pgTable('users', {
     .references(() => authUsers.id, { onDelete: 'cascade' }),
   displayName: text('display_name'),
   phone: text('phone'),
+  avatarPath: text('avatar_path'),
+  coverPath: text('cover_path'),
   ...timestamps(),
 }).enableRLS();
