@@ -158,11 +158,13 @@ describe.skipIf(!hasTestDb)(
         .set('Authorization', `Bearer ${user.token}`)
         .set('Content-Type', 'application/octet-stream')
         .send(Buffer.from('First file', 'utf-8'));
+      expect(up1.status).toBe(200);
       const up2 = await request(ctx.app)
         .post('/api/v1/me/attachments/txt')
         .set('Authorization', `Bearer ${user.token}`)
         .set('Content-Type', 'application/octet-stream')
         .send(Buffer.from('Second file', 'utf-8'));
+      expect(up2.status).toBe(200);
 
       const path1: string = up1.body.data.path;
       const path2: string = up2.body.data.path;
