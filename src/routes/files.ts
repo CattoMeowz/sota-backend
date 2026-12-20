@@ -16,9 +16,9 @@ import {
   uploadCommunityAttachment,
 } from '../services/community-attachments';
 
-export const files = Router();
+export const filesRouter = Router();
 
-files.get(
+filesRouter.get(
   '/attachments/:user/:name',
   validate({ params: attachmentDownloadParamSchema }),
   async (req, res) => {
@@ -42,7 +42,7 @@ files.get(
   }
 );
 
-files.post(
+filesRouter.post(
   '/me/attachments/:kind',
   requireAuth,
   validate({ params: attachmentKindParamSchema }),
@@ -58,7 +58,7 @@ files.post(
   }
 );
 
-files.delete(
+filesRouter.delete(
   '/me/attachments/:name',
   requireAuth,
   validate({ params: attachmentNameParamSchema }),

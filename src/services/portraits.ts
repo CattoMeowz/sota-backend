@@ -58,7 +58,7 @@ export async function uploadMemberPhoto(
     if (!fileBuffer || fileBuffer.length === 0) {
       throw new Error('Empty image buffer');
     }
-    const input = sharp(fileBuffer, { limitInputPixels: 16_000_000 });
+    const input = sharp(fileBuffer, { limitInputPixels: 64_000_000 });
     const meta = await input.metadata();
     if (!meta.format || !ALLOWED_IMAGE_FORMATS.has(meta.format)) {
       throw new Error('Unsupported image format');

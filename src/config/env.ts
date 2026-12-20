@@ -14,4 +14,7 @@ export const env = {
     process.env.SUPABASE_SOUVENIR_MEDIA_BUCKET?.trim() || 'souvenir-media',
   communityMediaBucket:
     process.env.SUPABASE_COMMUNITY_MEDIA_BUCKET?.trim() || 'community-media',
+  communityAttachmentsBucket:
+    process.env.SUPABASE_COMMUNITY_ATTACHMENTS_BUCKET?.trim() ||
+    'community-attachments',
 };

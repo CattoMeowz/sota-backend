@@ -18,9 +18,9 @@ import {
   setCommentReaction,
 } from '../services/social';
 
-export const social = Router();
+export const socialRouter = Router();
 
-social.post(
+socialRouter.post(
   '/reactions/summary',
   validate({ body: reactionsSummaryBodySchema }),
   async (req, res) => {
@@ -29,7 +29,7 @@ social.post(
   }
 );
 
-social.post(
+socialRouter.post(
   '/me/reactions/summary',
   requireAuth,
   validate({ body: reactionsSummaryBodySchema }),
@@ -39,7 +39,7 @@ social.post(
   }
 );
 
-social.put(
+socialRouter.put(
   '/comments/:id/reaction',
   requireAuth,
   validate({ params: idParamSchema, body: putReactionBodySchema }),
@@ -56,12 +56,12 @@ social.put(
   }
 );
 
-social.get('/me/notifications', requireAuth, async (req, res) => {
+socialRouter.get('/me/notifications', requireAuth, async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
   sendSuccess(res, await getMyNotifications(req.auth!.userId));
 });
 
-social.put(
+socialRouter.put(
   '/me/notifications/read',
   requireAuth,
   validate({ body: notificationsReadBodySchema }),

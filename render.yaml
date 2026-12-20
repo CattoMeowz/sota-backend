@@ -26,6 +26,8 @@ services:
         value: souvenir-media
       - key: SUPABASE_COMMUNITY_MEDIA_BUCKET
         value: community-media
+      - key: SUPABASE_COMMUNITY_ATTACHMENTS_BUCKET
+        value: community-attachments
       - key: VNPAY_SANDBOX_TMN_CODE
         sync: false
       - key: VNPAY_SANDBOX_HASH_SECRET

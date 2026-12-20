@@ -15,7 +15,7 @@ import {
   uploadMemberPhoto,
 } from '../services/portraits';
 
-export const portraits = Router();
+export const portraitsRouter = Router();
 
 const MAX_PHOTO_FILE_SIZE = 12 * 1024 * 1024; // 12 MB
 
@@ -24,18 +24,18 @@ const upload = multer({
   limits: { fileSize: MAX_PHOTO_FILE_SIZE },
 });
 
-portraits.get(
+portraitsRouter.get(
   '/members/:id/photos',
   validate({ params: idParamSchema }),
   async (req, res) => {
     const { params } = getValidated<unknown, unknown, { id: string }>(req);
     const images = await getMemberPhotos(params.id);
-    res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    res.set('Cache-Control', 'public, max-age=0, must-revalidate');
     sendSuccess(res, images);
   }
 );
 
-portraits.put(
+portraitsRouter.put(
   '/me/photos/:kind',
   requireAuth,
   validate({ params: photoKindParamSchema }),
@@ -54,7 +54,7 @@ portraits.put(
   }
 );
 
-portraits.delete(
+portraitsRouter.delete(
   '/me/photos/:kind',
   requireAuth,
   validate({ params: photoKindParamSchema }),

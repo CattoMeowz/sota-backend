@@ -21,15 +21,19 @@ export const MAX_TXT_BYTES = 256_000;
 
 const ALLOWED_IMAGE_FORMATS = new Set(['jpeg', 'png', 'webp']);
 
+function normalizeUserId(userId: string): string {
+  return userId.toLowerCase();
+}
+
 function buildFolder(userId: string): string {
-  return `community-attachments/${userId}`;
+  return `community-attachments/${normalizeUserId(userId)}`;
 }
 
 export function buildAttachmentStoragePath(
   userId: string,
   fileName: string
 ): string {
-  return `${buildFolder(userId)}/${fileName}`;
+  return `${buildFolder(userId)}/${fileName.toLowerCase()}`;
 }
 
 function escapeRegExp(value: string): string {
@@ -44,14 +48,15 @@ export function extractOwnedAttachmentNames(
   if (!content) {
     return [];
   }
+  const ownerId = normalizeUserId(userId);
   const pattern = new RegExp(
-    `\\[file:${escapeRegExp(userId)}/([a-f0-9-]{36}\\.(?:webp|txt))\\]`,
-    'g'
+    `\\[file:${escapeRegExp(ownerId)}/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.(?:webp|txt))\\]`,
+    'gi'
   );
   const names = new Set<string>();
   for (const match of content.matchAll(pattern)) {
     if (match[1]) {
-      names.add(match[1]);
+      names.add(match[1].toLowerCase());
     }
   }
   return [...names];
@@ -63,14 +68,16 @@ export async function isAttachmentReferenced(
   fileName: string,
   onlyVisible: boolean
 ): Promise<boolean> {
+  const ownerId = normalizeUserId(userId);
+  const normalizedName = fileName.toLowerCase();
   const rows = await db
     .select({ id: museumComments.id })
     .from(museumComments)
     .innerJoin(museums, eq(museums.id, museumComments.museumId))
     .where(
       and(
-        eq(museumComments.userId, userId),
-        like(museumComments.content, `%[file:${userId}/${fileName}]%`),
+        eq(museumComments.userId, ownerId),
+        like(museumComments.content, `%[file:${ownerId}/${normalizedName}]%`),
         onlyVisible ? eq(museumComments.status, 'visible') : undefined,
         onlyVisible ? eq(museums.status, 'published') : undefined
       )
@@ -79,17 +86,19 @@ export async function isAttachmentReferenced(
   return rows.length > 0;
 }
 
-/** Downloads a publicly referenced attachment from Supabase Storage. */
+/** Downloads a publicly referenced attachment from the private Supabase Storage bucket. */
 export async function downloadCommunityAttachment(
   userId: string,
   fileName: string
 ): Promise<Buffer> {
-  if (!(await isAttachmentReferenced(userId, fileName, true))) {
+  const ownerId = normalizeUserId(userId);
+  const normalizedName = fileName.toLowerCase();
+  if (!(await isAttachmentReferenced(ownerId, normalizedName, true))) {
     throw new NotFoundError('Attachment not found');
   }
   const bytes = await downloadMedia(
-    env.communityMediaBucket,
-    buildAttachmentStoragePath(userId, fileName)
+    env.communityAttachmentsBucket,
+    buildAttachmentStoragePath(ownerId, normalizedName)
   );
   if (!bytes) {
     throw new NotFoundError('Attachment not found');
@@ -97,12 +106,13 @@ export async function downloadCommunityAttachment(
   return bytes;
 }
 
-/** Validates, enforces per-user count & byte quotas, and uploads an attachment to Storage. */
+/** Validates, enforces per-user count & byte quotas, and uploads an attachment to private Storage. */
 export async function uploadCommunityAttachment(
   userId: string,
   kind: AttachmentKind,
   rawBuffer: Buffer
 ): Promise<{ path: string }> {
+  const ownerId = normalizeUserId(userId);
   let bytes: Buffer;
   try {
     if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) {
@@ -130,8 +140,8 @@ export async function uploadCommunityAttachment(
     throw new ValidationError('Invalid attachment');
   }
 
-  const bucket = env.communityMediaBucket;
-  const folder = buildFolder(userId);
+  const bucket = env.communityAttachmentsBucket;
+  const folder = buildFolder(ownerId);
   const existing = await listMedia(bucket, folder, {
     limit: MAX_ATTACHMENTS_PER_USER + 1,
   });
@@ -145,12 +155,12 @@ export async function uploadCommunityAttachment(
     throw new ValidationError('Attachment storage quota exceeded');
   }
 
-  const fileName = `${randomUUID()}.${kind}`;
-  const storagePath = buildAttachmentStoragePath(userId, fileName);
+  const fileName = `${randomUUID().toLowerCase()}.${kind}`;
+  const storagePath = buildAttachmentStoragePath(ownerId, fileName);
   const mimeType = kind === 'txt' ? 'text/plain; charset=utf-8' : 'image/webp';
   await uploadMedia(bucket, storagePath, bytes, mimeType);
 
-  return { path: `${userId}/${fileName}` };
+  return { path: `${ownerId}/${fileName}` };
 }
 
 /** Deletes an unreferenced attachment belonging to `userId`; returns 404 if missing. */
@@ -158,21 +168,26 @@ export async function deleteCommunityAttachment(
   userId: string,
   fileName: string
 ): Promise<void> {
-  if (await isAttachmentReferenced(userId, fileName, false)) {
+  const ownerId = normalizeUserId(userId);
+  const normalizedName = fileName.toLowerCase();
+  if (await isAttachmentReferenced(ownerId, normalizedName, false)) {
     throw new ValidationError('Attachment in use');
   }
 
-  const bucket = env.communityMediaBucket;
-  const folder = buildFolder(userId);
+  const bucket = env.communityAttachmentsBucket;
+  const folder = buildFolder(ownerId);
   const matches = await listMedia(bucket, folder, {
     limit: 100,
-    search: fileName,
+    search: normalizedName,
   });
-  if (!matches.some((entry) => entry.name === fileName)) {
+  if (!matches.some((entry) => entry.name === normalizedName)) {
     throw new NotFoundError('Attachment not found');
   }
 
-  await removeMediaStrict(bucket, buildAttachmentStoragePath(userId, fileName));
+  await removeMediaStrict(
+    bucket,
+    buildAttachmentStoragePath(ownerId, normalizedName)
+  );
 }
 
 /** Best-effort cleanup of attachments no longer referenced by any comment. */
@@ -184,19 +199,21 @@ export async function cleanupUnusedUserAttachments(
     return;
   }
   try {
-    const uniqueNames = [...new Set(candidateNames)];
+    const ownerId = normalizeUserId(userId);
+    const uniqueNames = [
+      ...new Set(candidateNames.map((name) => name.toLowerCase())),
+    ];
     const orphanPaths: string[] = [];
     for (const name of uniqueNames) {
-      const stillUsed = await isAttachmentReferenced(userId, name, false);
+      const stillUsed = await isAttachmentReferenced(ownerId, name, false);
       if (!stillUsed) {
-        orphanPaths.push(buildAttachmentStoragePath(userId, name));
+        orphanPaths.push(buildAttachmentStoragePath(ownerId, name));
       }
     }
     if (orphanPaths.length > 0) {
-      await deleteMediaBatch(env.communityMediaBucket, orphanPaths);
+      await deleteMediaBatch(env.communityAttachmentsBucket, orphanPaths);
     }
   } catch (err) {
     console.error('Attachment cleanup failed (best-effort):', err);
   }
 }
-

@@ -116,7 +116,7 @@ describe('community attachment routes', () => {
       new RegExp(`^${USER_ID}/[a-f0-9-]{36}\\.webp$`)
     );
     expect(mockUploadMedia).toHaveBeenCalledWith(
-      'community-media',
+      'community-attachments',
       expect.stringMatching(
         new RegExp(`^community-attachments/${USER_ID}/[a-f0-9-]{36}\\.webp$`)
       ),
@@ -206,6 +206,24 @@ describe('community attachment routes', () => {
     expect(ok.headers['x-content-type-options']).toBe('nosniff');
     expect(ok.headers['cache-control']).toBe('no-store');
     expect(ok.headers['content-type']).toContain('image/webp');
+
+    // Uppercase UUID path param normalizes cleanly to lowercase for DB lookup and Storage key
+    mockSelectLimit.mockResolvedValueOnce([{ id: randomUUID() }]);
+    mockDownloadMedia.mockResolvedValueOnce(Buffer.from('webp-data'));
+    const upperRes = await request(app()).get(
+      `/api/v1/attachments/${USER_ID.toUpperCase()}/${FILE_NAME}`
+    );
+    expect(upperRes.status).toBe(200);
+    expect(mockDownloadMedia).toHaveBeenLastCalledWith(
+      'community-attachments',
+      `community-attachments/${USER_ID.toLowerCase()}/${FILE_NAME}`
+    );
+
+    // Non-UUID 36-char filename must be rejected
+    const fakeName = await request(app()).get(
+      `/api/v1/attachments/${USER_ID}/${'-'.repeat(36)}.txt`
+    );
+    expect(fakeName.status).toBe(400);
   });
 
   it('blocks deleting in-use files, returns 404 if missing, and deletes unused files', async () => {
@@ -229,7 +247,7 @@ describe('community attachment routes', () => {
       .set(AUTH);
     expect(ok.status).toBe(204);
     expect(mockRemoveMediaStrict).toHaveBeenCalledWith(
-      'community-media',
+      'community-attachments',
       `community-attachments/${USER_ID}/${FILE_NAME}`
     );
 
@@ -258,7 +276,7 @@ describe('community attachment routes', () => {
       .mockResolvedValueOnce([]); // TXT_NAME orphan
 
     await cleanupUnusedUserAttachments(USER_ID, [FILE_NAME, TXT_NAME]);
-    expect(mockDeleteMediaBatch).toHaveBeenCalledWith('community-media', [
+    expect(mockDeleteMediaBatch).toHaveBeenCalledWith('community-attachments', [
       `community-attachments/${USER_ID}/${TXT_NAME}`,
     ]);
   });

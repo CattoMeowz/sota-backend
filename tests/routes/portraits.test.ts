@@ -121,8 +121,9 @@ describe('member portrait routes', () => {
 
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe(
-      'public, max-age=300, stale-while-revalidate=600'
+      'public, max-age=0, must-revalidate'
     );
+    expect(res.headers.etag).toBeDefined();
     expect(res.body.data).toEqual({
       avatar: `https://storage.test/community-media/member-photos/${USER_ID}/avatar-old.webp`,
       cover: null,

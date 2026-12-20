@@ -401,7 +401,10 @@ export type AttachmentKindParam = z.infer<typeof attachmentKindParamSchema>;
 
 export const attachmentNameSchema = z
   .string()
-  .regex(/^[a-f0-9-]{36}\.(webp|txt)$/, 'Invalid attachment filename');
+  .regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|txt)$/,
+    'Invalid attachment filename'
+  );
 
 export const attachmentNameParamSchema = z.object({
   name: attachmentNameSchema,
