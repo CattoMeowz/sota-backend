@@ -38,8 +38,8 @@ portraits.get(
 portraits.put(
   '/me/photos/:kind',
   requireAuth,
-  upload.single('file'),
   validate({ params: photoKindParamSchema }),
+  upload.single('file'),
   async (req, res) => {
     if (!req.file) {
       throw new BadRequestError('File is required', 'file_required');

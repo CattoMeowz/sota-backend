@@ -90,6 +90,9 @@ export async function setCommentReaction(
   return getReactionSummaries([commentId], userId);
 }
 
+const ATTACHMENT_TAG_PATTERN = '\\[(file|img|txt):[^\\]]+\\]';
+const WHITESPACE_PATTERN = '\\s+';
+
 /** Fetches the latest 50 reaction and reply notifications for the authenticated user. */
 export async function getMyNotifications(
   userId: string
@@ -114,8 +117,8 @@ export async function getMyNotifications(
             left(
               btrim(
                 regexp_replace(
-                  regexp_replace(coalesce(c.content, ''), '\[(file|img|txt):[^\]]+\]', '', 'gi'),
-                  E'\\s+',
+                  regexp_replace(coalesce(c.content, ''), ${ATTACHMENT_TAG_PATTERN}, '', 'gi'),
+                  ${WHITESPACE_PATTERN},
                   ' ',
                   'g'
                 )
@@ -139,8 +142,8 @@ export async function getMyNotifications(
             left(
               btrim(
                 regexp_replace(
-                  regexp_replace(coalesce(reply.content, ''), '\[(file|img|txt):[^\]]+\]', '', 'gi'),
-                  E'\\s+',
+                  regexp_replace(coalesce(reply.content, ''), ${ATTACHMENT_TAG_PATTERN}, '', 'gi'),
+                  ${WHITESPACE_PATTERN},
                   ' ',
                   'g'
                 )

@@ -45,8 +45,8 @@ files.get(
 files.post(
   '/me/attachments/:kind',
   requireAuth,
-  raw({ type: 'application/octet-stream', limit: '8mb' }),
   validate({ params: attachmentKindParamSchema }),
+  raw({ type: 'application/octet-stream', limit: '8mb' }),
   async (req, res) => {
     const { params } = getValidated<unknown, unknown, AttachmentKindParam>(req);
     const result = await uploadCommunityAttachment(

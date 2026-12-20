@@ -6,10 +6,10 @@ import { db } from '../db';
 import { museumComments, museums } from '../db/schema';
 import { NotFoundError, ValidationError } from '../lib/errors';
 import {
-  deleteMedia,
   deleteMediaBatch,
   downloadMedia,
   listMedia,
+  removeMediaStrict,
   uploadMedia,
 } from '../lib/storage';
 
@@ -172,7 +172,7 @@ export async function deleteCommunityAttachment(
     throw new NotFoundError('Attachment not found');
   }
 
-  await deleteMedia(bucket, buildAttachmentStoragePath(userId, fileName));
+  await removeMediaStrict(bucket, buildAttachmentStoragePath(userId, fileName));
 }
 
 /** Best-effort cleanup of attachments no longer referenced by any comment. */

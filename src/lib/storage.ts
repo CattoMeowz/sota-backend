@@ -84,6 +84,20 @@ export async function deleteMedia(
   }
 }
 
+/** Strict delete for user-initiated removal: throws if Supabase Storage reports an error. */
+export async function removeMediaStrict(
+  bucket: string,
+  storagePath: string
+): Promise<void> {
+  const { error } = await getSupabaseStorageClient()
+    .storage.from(bucket)
+    .remove([storagePath]);
+
+  if (error) {
+    throw new Error('Storage delete failed', { cause: error });
+  }
+}
+
 /** Returns the public URL for an object in a public Supabase Storage bucket. */
 export function getPublicMediaUrl(bucket: string, storagePath: string): string {
   return getSupabaseStorageClient()

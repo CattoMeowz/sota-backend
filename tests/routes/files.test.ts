@@ -11,6 +11,7 @@ const {
   mockDownloadMedia,
   mockListMedia,
   mockDeleteMedia,
+  mockRemoveMediaStrict,
   mockDeleteMediaBatch,
 } = vi.hoisted(() => ({
   mockGetUser: vi.fn(),
@@ -20,6 +21,7 @@ const {
   mockDownloadMedia: vi.fn(),
   mockListMedia: vi.fn(),
   mockDeleteMedia: vi.fn(),
+  mockRemoveMediaStrict: vi.fn(),
   mockDeleteMediaBatch: vi.fn(),
 }));
 
@@ -56,6 +58,7 @@ vi.mock('../../src/lib/storage', () => ({
   downloadMedia: mockDownloadMedia,
   listMedia: mockListMedia,
   deleteMedia: mockDeleteMedia,
+  removeMediaStrict: mockRemoveMediaStrict,
   deleteMediaBatch: mockDeleteMediaBatch,
   getPublicMediaUrl: (bucket: string, path: string) =>
     `https://storage.test/${bucket}/${path}`,
@@ -90,6 +93,7 @@ beforeEach(() => {
   mockUploadMedia.mockResolvedValue(undefined);
   mockDownloadMedia.mockResolvedValue(Buffer.from('fake-webp-bytes'));
   mockDeleteMedia.mockResolvedValue(undefined);
+  mockRemoveMediaStrict.mockResolvedValue(undefined);
   mockDeleteMediaBatch.mockResolvedValue(undefined);
 });
 
@@ -224,10 +228,20 @@ describe('community attachment routes', () => {
       .delete(`/api/v1/me/attachments/${FILE_NAME}`)
       .set(AUTH);
     expect(ok.status).toBe(204);
-    expect(mockDeleteMedia).toHaveBeenCalledWith(
+    expect(mockRemoveMediaStrict).toHaveBeenCalledWith(
       'community-media',
       `community-attachments/${USER_ID}/${FILE_NAME}`
     );
+
+    mockSelectLimit.mockResolvedValueOnce([]);
+    mockListMedia.mockResolvedValueOnce([{ name: FILE_NAME, size: 123 }]);
+    mockRemoveMediaStrict.mockRejectedValueOnce(
+      new Error('Storage delete failed')
+    );
+    const failed = await request(app())
+      .delete(`/api/v1/me/attachments/${FILE_NAME}`)
+      .set(AUTH);
+    expect(failed.status).toBe(500);
   });
 
   it('extracts owned attachment tags and cleans up only unreferenced files', async () => {
