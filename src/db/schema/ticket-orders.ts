@@ -43,6 +43,9 @@ export const ticketOrders = pgTable(
     paymentStatus: paymentStatusEnum('payment_status')
       .default('unpaid')
       .notNull(),
+    vnpayExpiresAt: timestamp('vnpay_expires_at', { withTimezone: true }),
+    vnpayBillingEmail: text('vnpay_billing_email'),
+    vnpayTransactionNo: text('vnpay_transaction_no').unique(),
     totalAmount: moneyColumn('total_amount').notNull(),
     currency: currencyColumn(),
     entryCode: text('entry_code').unique(),

@@ -50,6 +50,13 @@
       "when": 1797749946108,
       "tag": "0006_community_reactions",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797860836073,
+      "tag": "0007_black_maestro",
+      "breakpoints": true
     }
   ]
 }
