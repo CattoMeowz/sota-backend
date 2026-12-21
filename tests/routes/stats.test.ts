@@ -32,6 +32,7 @@ interface TicketTypeRecord {
 interface OrderBaseRecord {
   id: string;
   museumId: string;
+  status?: 'pending' | 'confirmed' | 'used' | 'shipped' | 'completed' | 'cancelled';
   paymentStatus: 'unpaid' | 'paid' | 'failed' | 'refunded';
   totalAmount: string;
   createdAt: Date;
@@ -69,6 +70,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
 
   interface FilterConditions {
     eq: Record<string, unknown>;
+    ne: Record<string, unknown>;
     in: Record<string, unknown[]>;
     gte: Record<string, unknown>;
     lt: Record<string, unknown>;
@@ -77,13 +79,13 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
 
   function extractFilters(
     node: unknown,
-    out: FilterConditions = { eq: {}, in: {}, gte: {}, lt: {}, isNull: new Set() }
+    out: FilterConditions = { eq: {}, ne: {}, in: {}, gte: {}, lt: {}, isNull: new Set() }
   ): FilterConditions {
     const chunks = (node as { queryChunks?: unknown[] } | null)?.queryChunks;
     if (!Array.isArray(chunks)) return out;
 
     let currentCol: string | null = null;
-    let op: 'eq' | 'in' | 'gte' | 'lt' | null = null;
+    let op: 'eq' | 'ne' | 'in' | 'gte' | 'lt' | null = null;
 
     for (const chunk of chunks) {
       if (!chunk || typeof chunk !== 'object') continue;
@@ -102,7 +104,8 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           out.isNull.add(currentCol);
           currentCol = null;
           op = null;
-        } else if (text.includes('>=')) op = 'gte';
+        } else if (text.includes('<>') || text.includes('!=')) op = 'ne';
+        else if (text.includes('>=')) op = 'gte';
         else if (text.includes('<')) op = 'lt';
         else if (text.includes('=')) op = 'eq';
         else if (text.includes('in')) op = 'in';
@@ -111,7 +114,8 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
         currentCol = null;
         op = null;
       } else if ('encoder' in candidate && currentCol) {
-        if (op === 'gte') out.gte[currentCol] = candidate.value;
+        if (op === 'ne') out.ne[currentCol] = candidate.value;
+        else if (op === 'gte') out.gte[currentCol] = candidate.value;
         else if (op === 'lt') out.lt[currentCol] = candidate.value;
         else out.eq[currentCol] = candidate.value;
         currentCol = null;
@@ -150,12 +154,14 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
   ): T[] {
     const mid = filters.eq.museum_id ?? filters.eq.museumId;
     const payStatus = filters.eq.payment_status ?? filters.eq.paymentStatus;
+    const neStatus = filters.ne.status;
     const gteMs = toMillis(filters.gte.created_at ?? filters.gte.createdAt);
     const ltMs = toMillis(filters.lt.created_at ?? filters.lt.createdAt);
 
     return rows.filter((o) => {
       if (mid && o.museumId !== mid) return false;
       if (payStatus && o.paymentStatus !== payStatus) return false;
+      if (neStatus !== undefined && (o.status ?? 'confirmed') === neStatus) return false;
       if (gteMs !== null && o.createdAt.getTime() < gteMs) return false;
       if (ltMs !== null && o.createdAt.getTime() >= ltMs) return false;
       return true;
@@ -701,7 +707,7 @@ describe('Admin Museum Stats API', () => {
         {
           id: 'so-before-from',
           museumId: validMuseumId,
-          status: 'cancelled',
+          status: 'completed',
           paymentStatus: 'paid',
           totalAmount: '90000.00',
           createdAt: new Date('2026-02-28T16:59:59.999Z'),
@@ -725,7 +731,7 @@ describe('Admin Museum Stats API', () => {
         {
           id: 'so-day2-start',
           museumId: validMuseumId,
-          status: 'cancelled',
+          status: 'completed',
           paymentStatus: 'paid',
           totalAmount: '110000.00',
           createdAt: new Date('2026-03-01T17:00:00.000Z'),
@@ -789,11 +795,12 @@ describe('Admin Museum Stats API', () => {
       ]);
     });
 
-    it('filters payment_status=paid, isolates museums, sums large VND amounts, and counts pending_shop_orders', async () => {
+    it('filters payment_status=paid, excludes cancelled orders, isolates museums, sums large VND amounts, and counts pending_shop_orders', async () => {
       mockState.ticketOrders.push(
         {
           id: 'to-paid-1',
           museumId: validMuseumId,
+          status: 'confirmed',
           paymentStatus: 'paid',
           totalAmount: '9000000000.50',
           createdAt: new Date('2026-04-05T05:00:00.000Z'),
@@ -801,13 +808,23 @@ describe('Admin Museum Stats API', () => {
         {
           id: 'to-paid-2',
           museumId: validMuseumId,
+          status: 'used',
           paymentStatus: 'paid',
           totalAmount: '150000.25',
           createdAt: new Date('2026-04-05T06:00:00.000Z'),
         },
         {
+          id: 'to-paid-cancelled',
+          museumId: validMuseumId,
+          status: 'cancelled',
+          paymentStatus: 'paid',
+          totalAmount: '300000.00',
+          createdAt: new Date('2026-04-05T06:30:00.000Z'),
+        },
+        {
           id: 'to-unpaid',
           museumId: validMuseumId,
+          status: 'pending',
           paymentStatus: 'unpaid',
           totalAmount: '999999.00',
           createdAt: new Date('2026-04-05T07:00:00.000Z'),
@@ -815,6 +832,7 @@ describe('Admin Museum Stats API', () => {
         {
           id: 'to-refunded',
           museumId: validMuseumId,
+          status: 'cancelled',
           paymentStatus: 'refunded',
           totalAmount: '500000.00',
           createdAt: new Date('2026-04-05T08:00:00.000Z'),
@@ -822,6 +840,7 @@ describe('Admin Museum Stats API', () => {
         {
           id: 'to-other-museum',
           museumId: otherMuseumId,
+          status: 'confirmed',
           paymentStatus: 'paid',
           totalAmount: '777777.00',
           createdAt: new Date('2026-04-05T08:00:00.000Z'),
@@ -832,6 +851,7 @@ describe('Admin Museum Stats API', () => {
         { id: 'item-1', ticketOrderId: 'to-paid-1', quantity: 2 },
         { id: 'item-2', ticketOrderId: 'to-paid-1', quantity: 4 },
         { id: 'item-3', ticketOrderId: 'to-paid-2', quantity: 1 },
+        { id: 'item-cancelled', ticketOrderId: 'to-paid-cancelled', quantity: 3 },
         { id: 'item-4', ticketOrderId: 'to-unpaid', quantity: 10 },
         { id: 'item-5', ticketOrderId: 'to-other-museum', quantity: 20 }
       );
@@ -880,8 +900,8 @@ describe('Admin Museum Stats API', () => {
         tickets_sold: 7,
         ticket_orders_paid: 2,
         ticket_revenue: '9000150000.75',
-        shop_orders_paid: 2,
-        shop_revenue: '550000.00',
+        shop_orders_paid: 1,
+        shop_revenue: '450000.00',
         pending_shop_orders: 2,
       });
       expect(res.body.data.daily).toEqual([
@@ -890,8 +910,8 @@ describe('Admin Museum Stats API', () => {
           tickets_sold: 7,
           ticket_orders: 2,
           ticket_revenue: '9000150000.75',
-          shop_orders: 2,
-          shop_revenue: '550000.00',
+          shop_orders: 1,
+          shop_revenue: '450000.00',
         },
       ]);
     });
@@ -988,6 +1008,7 @@ describe('Admin Museum Stats API', () => {
         {
           id: 'to-1',
           museumId: validMuseumId,
+          status: 'confirmed',
           paymentStatus: 'paid',
           totalAmount: '250000.00',
           createdAt: new Date('2026-06-01T03:00:00.000Z'), // 10:00 VN
@@ -995,13 +1016,23 @@ describe('Admin Museum Stats API', () => {
         {
           id: 'to-2',
           museumId: validMuseumId,
+          status: 'used',
           paymentStatus: 'paid',
           totalAmount: '100000.00',
           createdAt: new Date('2026-06-01T17:00:00.000Z'), // 2026-06-02 00:00 VN
         },
         {
+          id: 'to-cancelled',
+          museumId: validMuseumId,
+          status: 'cancelled',
+          paymentStatus: 'paid',
+          totalAmount: '400000.00',
+          createdAt: new Date('2026-06-01T05:00:00.000Z'),
+        },
+        {
           id: 'to-unpaid',
           museumId: validMuseumId,
+          status: 'pending',
           paymentStatus: 'unpaid',
           totalAmount: '999000.00',
           createdAt: new Date('2026-06-01T04:00:00.000Z'),
@@ -1009,6 +1040,7 @@ describe('Admin Museum Stats API', () => {
         {
           id: 'to-other',
           museumId: otherMuseumId,
+          status: 'confirmed',
           paymentStatus: 'paid',
           totalAmount: '500000.00',
           createdAt: new Date('2026-06-01T04:00:00.000Z'),
@@ -1019,6 +1051,7 @@ describe('Admin Museum Stats API', () => {
         { id: 'toi-1', ticketOrderId: 'to-1', ticketTypeId: adultType.id, quantity: 2, lineTotal: '200000.00' },
         { id: 'toi-2', ticketOrderId: 'to-1', ticketTypeId: childType.id, quantity: 1, lineTotal: '50000.00' },
         { id: 'toi-3', ticketOrderId: 'to-2', ticketTypeId: adultType.id, quantity: 1, lineTotal: '100000.00' },
+        { id: 'toi-cancelled', ticketOrderId: 'to-cancelled', ticketTypeId: adultType.id, quantity: 4, lineTotal: '400000.00' },
         { id: 'toi-unpaid', ticketOrderId: 'to-unpaid', ticketTypeId: adultType.id, quantity: 9, lineTotal: '999000.00' },
         { id: 'toi-other', ticketOrderId: 'to-other', ticketTypeId: adultType.id, quantity: 5, lineTotal: '500000.00' }
       );
