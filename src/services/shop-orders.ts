@@ -211,6 +211,23 @@ async function prepareCheckout(
     shipping_city,
   } = input;
 
+  // Release expired VNPay holds in a separate transaction before checkout locks products.
+  const [cartMeta] = await db
+    .select({
+      userId: carts.userId,
+      museumId: carts.museumId,
+      status: carts.status,
+    })
+    .from(carts)
+    .where(eq(carts.id, cartId))
+    .limit(1);
+
+  if (cartMeta && cartMeta.userId === userId && cartMeta.status === 'active') {
+    await db.transaction((tx) =>
+      releaseExpiredVnpayOrders(tx, { museumId: cartMeta.museumId })
+    );
+  }
+
   return await db.transaction(async (tx) => {
     // 1. Lock cart
     const [cart] = await tx
@@ -248,9 +265,6 @@ async function prepareCheckout(
     if (items.length === 0) {
       throw new BadRequestError('Cart is empty', 'cart_empty');
     }
-
-    // Release expired VNPay holds in this museum before locking product stock.
-    await releaseExpiredVnpayOrders(tx, { museumId: cart.museumId });
 
     // 3. Lock products ordered by ID to prevent deadlock
     const productIds = items.map((i) => i.productId).sort();
@@ -412,27 +426,43 @@ function isExpiredPendingVnpay(
   );
 }
 
-async function restoreOrderStock(tx: DbTransaction, orderId: string) {
+async function restoreOrdersStock(tx: DbTransaction, orderIds: string[]) {
+  if (orderIds.length === 0) return;
+
   const items = await tx
     .select()
     .from(shopOrderItems)
-    .where(eq(shopOrderItems.orderId, orderId))
+    .where(inArray(shopOrderItems.orderId, orderIds))
     .orderBy(asc(shopOrderItems.productId))
     .for('update');
+
+  const qtyByProduct = new Map<string, number>();
   for (const item of items) {
+    qtyByProduct.set(
+      item.productId,
+      (qtyByProduct.get(item.productId) ?? 0) + item.quantity
+    );
+  }
+
+  const sortedEntries = [...qtyByProduct.entries()].sort(([a], [b]) =>
+    a.localeCompare(b)
+  );
+  for (const [productId, quantity] of sortedEntries) {
     await tx
       .update(souvenirProducts)
-      .set({ stockQuantity: sql`stock_quantity + ${item.quantity}` })
-      .where(eq(souvenirProducts.id, item.productId));
+      .set({ stockQuantity: sql`stock_quantity + ${quantity}` })
+      .where(eq(souvenirProducts.id, productId));
   }
 }
 
 // shortcut: lazy release on checkout/read instead of a background worker; add a scheduled sweep if public stock reads must reflect expired holds without checkout traffic
 async function releaseExpiredVnpayOrders(
   tx: DbTransaction,
-  filter: { museumId?: string; orderId?: string },
+  filter: { museumId?: string; orderId?: string; orderIds?: string[] },
   now = new Date()
 ) {
+  if (filter.orderIds && filter.orderIds.length === 0) return;
+
   const conditions = [
     eq(shopOrders.status, 'pending'),
     eq(shopOrders.paymentStatus, 'unpaid'),
@@ -441,6 +471,7 @@ async function releaseExpiredVnpayOrders(
   ];
   if (filter.museumId) conditions.push(eq(shopOrders.museumId, filter.museumId));
   if (filter.orderId) conditions.push(eq(shopOrders.id, filter.orderId));
+  if (filter.orderIds) conditions.push(inArray(shopOrders.id, filter.orderIds));
 
   const expired = await tx
     .select({ id: shopOrders.id })
@@ -449,6 +480,7 @@ async function releaseExpiredVnpayOrders(
     .orderBy(asc(shopOrders.id))
     .for('update');
 
+  const releasedIds: string[] = [];
   for (const order of expired) {
     const [updated] = await tx
       .update(shopOrders)
@@ -462,9 +494,11 @@ async function releaseExpiredVnpayOrders(
       )
       .returning({ id: shopOrders.id });
     if (updated) {
-      await restoreOrderStock(tx, order.id);
+      releasedIds.push(order.id);
     }
   }
+
+  await restoreOrdersStock(tx, releasedIds);
 }
 
 async function releaseExpiredFromRows<
@@ -479,11 +513,9 @@ async function releaseExpiredFromRows<
   const expiredIds = rows.filter((row) => isExpiredPendingVnpay(row)).map((row) => row.id);
   if (expiredIds.length === 0) return rows;
 
-  await db.transaction(async (tx) => {
-    for (const id of [...expiredIds].sort()) {
-      await releaseExpiredVnpayOrders(tx, { orderId: id });
-    }
-  });
+  await db.transaction((tx) =>
+    releaseExpiredVnpayOrders(tx, { orderIds: expiredIds })
+  );
 
   const refreshed = await db
     .select()
@@ -528,7 +560,7 @@ export async function applyVnpayIpn(event: NonNullable<ReturnType<typeof verifyV
         email: order.vnpayBillingEmail ?? '', total: order.totalAmount,
       });
     } else {
-      await restoreOrderStock(tx, order.id);
+      await restoreOrdersStock(tx, [order.id]);
       await tx.update(shopOrders).set({ status: 'cancelled', paymentStatus: 'failed' })
         .where(eq(shopOrders.id, order.id));
     }
@@ -640,7 +672,8 @@ export async function getShopOrderById(
 }
 
 /**
- * Cancels a confirmed shop order and restores product inventory in a single transaction.
+ * Cancels a confirmed simulation order or a pending/unpaid VNPay order and restores
+ * product inventory in a single transaction. Paid VNPay orders cannot be cancelled.
  */
 export async function cancelShopOrder(
   userId: string,
@@ -699,7 +732,7 @@ export async function cancelShopOrder(
       throw new BadRequestError('Order is not cancellable', 'order_not_cancellable');
     }
 
-    await restoreOrderStock(tx, orderId);
+    await restoreOrdersStock(tx, [orderId]);
 
     return formatShopOrder(updated);
   });
@@ -732,6 +765,14 @@ export async function listAdminMuseumShopOrders(
     throw new ForbiddenError('Museum admin access required', 'not_museum_admin');
   }
 
+  if (
+    !options.status ||
+    options.status === 'pending' ||
+    options.status === 'cancelled'
+  ) {
+    await db.transaction((tx) => releaseExpiredVnpayOrders(tx, { museumId }));
+  }
+
   const conditions = [eq(shopOrders.museumId, museumId)];
   if (options.status) {
     conditions.push(eq(shopOrders.status, options.status as any));
@@ -742,15 +783,13 @@ export async function listAdminMuseumShopOrders(
     .from(shopOrders)
     .where(and(...conditions));
 
-  const rows = await releaseExpiredFromRows(
-    await db
-      .select()
-      .from(shopOrders)
-      .where(and(...conditions))
-      .orderBy(desc(shopOrders.createdAt))
-      .limit(options.limit)
-      .offset(options.offset)
-  );
+  const rows = await db
+    .select()
+    .from(shopOrders)
+    .where(and(...conditions))
+    .orderBy(desc(shopOrders.createdAt))
+    .limit(options.limit)
+    .offset(options.offset);
 
   return {
     orders: rows.map((row) => formatShopOrder(row)),
