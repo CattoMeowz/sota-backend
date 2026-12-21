@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNotNull, lte } from 'drizzle-orm';
 import { db } from '../db';
 import {
   museums,
@@ -16,6 +16,7 @@ import { generateEntryCode, nextInvoiceNumber } from '../lib/invoice';
 import { formatMinorUnitsAsMoney, parseMoneyToMinorUnits } from '../lib/money';
 import { getTodayVN, isDateInPastVN, isVisitDateNotFutureVN } from '../lib/timezone';
 import { isValidCalendarDate } from '../lib/validation';
+import type { verifyVnpayIpn } from '../lib/vnpay';
 
 export interface CreateTicketOrderItemInput {
   ticket_type_id: string;
@@ -63,6 +64,8 @@ export interface FormattedTicketOrder {
   status: string;
   payment_status: string;
   paymentStatus: string;
+  payment_method: 'simulation' | 'vnpay_sandbox';
+  payment_expires_at: Date | null;
   total_amount: string;
   totalAmount: string;
   currency: string;
@@ -165,6 +168,8 @@ function formatOrder(
     status: order.status,
     payment_status: order.paymentStatus,
     paymentStatus: order.paymentStatus,
+    payment_method: order.vnpayExpiresAt ? 'vnpay_sandbox' : 'simulation',
+    payment_expires_at: order.vnpayExpiresAt ?? null,
     total_amount: order.totalAmount,
     totalAmount: order.totalAmount,
     currency: order.currency,
@@ -205,12 +210,64 @@ async function fetchTicketOrderItemsWithNames(orderIds: string[]) {
     .orderBy(asc(ticketOrderItems.createdAt), asc(ticketOrderItems.id));
 }
 
+type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function issueTicketInvoice(
+  tx: DbTransaction,
+  input: { orderId: string; userId: string; email: string; total: string }
+) {
+  const invoiceNumber = await nextInvoiceNumber('TKT', tx);
+  const [profile] = await tx
+    .select({ displayName: users.displayName })
+    .from(users)
+    .where(eq(users.id, input.userId))
+    .limit(1);
+  const [invoice] = await tx
+    .insert(ticketInvoices)
+    .values({
+      ticketOrderId: input.orderId,
+      invoiceNumber,
+      billingName: profile?.displayName ?? (input.email || 'Visitor'),
+      billingEmail: input.email,
+      totalAmount: input.total,
+      currency: 'VND',
+    })
+    .returning();
+  return invoice;
+}
+
 /**
  * Creates a new ticket order with items and invoice in a single database transaction.
  */
 export async function createTicketOrder(
   input: CreateTicketOrderInput
 ): Promise<CreateTicketOrderResult> {
+  const result = await createTicketOrderWithMode(input);
+  if (!result.invoice) {
+    throw new Error('Simulation ticket order did not issue an invoice');
+  }
+  return { order: result.order, items: result.items, invoice: result.invoice };
+}
+
+/**
+ * Creates a pending unpaid ticket order for VNPay Sandbox checkout.
+ */
+export async function prepareVnpayTicketCheckout(
+  input: CreateTicketOrderInput,
+  payment: { expiresAt: Date; expectedAmount: bigint }
+): Promise<FormattedTicketOrder> {
+  const { order } = await createTicketOrderWithMode(input, payment);
+  return order;
+}
+
+async function createTicketOrderWithMode(
+  input: CreateTicketOrderInput,
+  payment?: { expiresAt: Date; expectedAmount: bigint }
+): Promise<{
+  order: FormattedTicketOrder;
+  items: FormattedTicketOrderItem[];
+  invoice: FormattedTicketInvoice | null;
+}> {
   const { userId, userEmail, museum_id, visit_date, time_slot, items } = input;
 
   if (!isValidCalendarDate(visit_date) || isDateInPastVN(visit_date)) {
@@ -259,9 +316,17 @@ export async function createTicketOrder(
       const type = types.find((t) => t.id === item.ticket_type_id)!;
       return sum + parseMoneyToMinorUnits(type.price) * BigInt(item.quantity);
     }, 0n);
-    const totalAmount = formatMinorUnitsAsMoney(totalMinorUnits);
 
-    const entryCode = generateEntryCode();
+    if (payment) {
+      if (totalMinorUnits <= 0n) {
+        throw new BadRequestError('Free ticket orders do not require VNPay', 'vnpay_not_required');
+      }
+      if (totalMinorUnits !== payment.expectedAmount) {
+        throw new BadRequestError('Ticket total changed', 'price_changed');
+      }
+    }
+
+    const totalAmount = formatMinorUnitsAsMoney(totalMinorUnits);
 
     const [order] = await tx
       .insert(ticketOrders)
@@ -270,11 +335,14 @@ export async function createTicketOrder(
         museumId: museum_id,
         visitDate: visit_date,
         timeSlot: time_slot as TicketTimeSlot,
-        status: 'confirmed',
-        paymentStatus: 'paid',
+        status: payment ? 'pending' : 'confirmed',
+        paymentStatus: payment ? 'unpaid' : 'paid',
+        ...(payment
+          ? { vnpayExpiresAt: payment.expiresAt, vnpayBillingEmail: userEmail ?? '' }
+          : {}),
         totalAmount,
         currency: 'VND',
-        entryCode,
+        entryCode: payment ? null : generateEntryCode(),
       })
       .returning();
 
@@ -293,25 +361,14 @@ export async function createTicketOrder(
       )
       .returning();
 
-    const invoiceNumber = await nextInvoiceNumber('TKT', tx);
-
-    const [profile] = await tx
-      .select({ displayName: users.displayName })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-
-    const [invoice] = await tx
-      .insert(ticketInvoices)
-      .values({
-        ticketOrderId: order.id,
-        invoiceNumber,
-        billingName: profile?.displayName ?? userEmail ?? 'Visitor',
-        billingEmail: userEmail ?? '',
-        totalAmount: order.totalAmount,
-        currency: 'VND',
-      })
-      .returning();
+    const invoice = payment
+      ? null
+      : await issueTicketInvoice(tx, {
+          orderId: order.id,
+          userId,
+          email: userEmail ?? '',
+          total: order.totalAmount,
+        });
 
     const typeNameById = new Map(types.map((t) => [t.id, t.name]));
     const formattedItems = insertedItems.map((item) =>
@@ -321,7 +378,7 @@ export async function createTicketOrder(
       })
     );
     const formattedOrder = formatOrder(order, formattedItems);
-    const formattedInvoice = formatInvoice(invoice);
+    const formattedInvoice = invoice ? formatInvoice(invoice) : null;
 
     return {
       order: formattedOrder,
@@ -329,6 +386,70 @@ export async function createTicketOrder(
       invoice: formattedInvoice,
     };
   });
+}
+
+/** Applies a verified VNPay IPN notification to a pending ticket order. */
+export async function applyTicketVnpayIpn(
+  event: NonNullable<ReturnType<typeof verifyVnpayIpn>>
+): Promise<'00' | '01' | '02' | '04' | '99'> {
+  return await db.transaction(async (tx) => {
+    const [order] = await tx
+      .select()
+      .from(ticketOrders)
+      .where(eq(ticketOrders.id, event.orderId))
+      .for('update')
+      .limit(1);
+    if (!order?.vnpayExpiresAt) return '01';
+    if (parseMoneyToMinorUnits(order.totalAmount) !== event.amount) return '04';
+    if (order.paymentStatus !== 'unpaid' || order.status !== 'pending') return '02';
+    if (!event.paid && (event.status === '00' || (event.status !== '02' && !['11', '24'].includes(event.response)))) {
+      return '99';
+    }
+    if (event.paid) {
+      await tx
+        .update(ticketOrders)
+        .set({
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          entryCode: generateEntryCode(),
+          vnpayTransactionNo: event.transactionNo,
+        })
+        .where(eq(ticketOrders.id, order.id));
+      await issueTicketInvoice(tx, {
+        orderId: order.id,
+        userId: order.userId,
+        email: order.vnpayBillingEmail ?? '',
+        total: order.totalAmount,
+      });
+    } else {
+      await tx
+        .update(ticketOrders)
+        .set({ status: 'cancelled', paymentStatus: 'failed' })
+        .where(eq(ticketOrders.id, order.id));
+    }
+    return '00';
+  });
+}
+
+async function expireOverdueVnpayTicketOrders(
+  filter: { userId?: string; museumId?: string; orderId?: string },
+  now = new Date()
+) {
+  const conditions = [
+    eq(ticketOrders.status, 'pending'),
+    eq(ticketOrders.paymentStatus, 'unpaid'),
+    isNotNull(ticketOrders.vnpayExpiresAt),
+    lte(ticketOrders.vnpayExpiresAt, now),
+  ];
+  if (filter.userId) conditions.push(eq(ticketOrders.userId, filter.userId));
+  if (filter.museumId) conditions.push(eq(ticketOrders.museumId, filter.museumId));
+  if (filter.orderId) conditions.push(eq(ticketOrders.id, filter.orderId));
+
+  return await db
+    .update(ticketOrders)
+    .set({ status: 'cancelled', paymentStatus: 'failed' })
+    .where(and(...conditions))
+    .returning();
 }
 
 /**
@@ -339,6 +460,8 @@ export async function listUserTicketOrders(
   limit: number,
   offset: number
 ): Promise<{ orders: FormattedTicketOrder[]; total: number }> {
+  await expireOverdueVnpayTicketOrders({ userId });
+
   const [{ total }] = await db
     .select({ total: count() })
     .from(ticketOrders)
@@ -405,7 +528,7 @@ export async function getTicketOrderById(
   userId: string,
   orderId: string
 ): Promise<TicketOrderDetailResult> {
-  const [order] = await db
+  let [order] = await db
     .select()
     .from(ticketOrders)
     .where(eq(ticketOrders.id, orderId))
@@ -420,6 +543,9 @@ export async function getTicketOrderById(
   if (!isOwner && !isAdmin) {
     throw new ForbiddenError('Access denied', 'not_owner_or_admin');
   }
+
+  const [expired] = await expireOverdueVnpayTicketOrders({ orderId });
+  if (expired) order = expired;
 
   const [itemRows, [invoiceRow]] = await Promise.all([
     fetchTicketOrderItemsWithNames([orderId]),
@@ -450,7 +576,7 @@ export async function cancelTicketOrder(
   userId: string,
   orderId: string
 ): Promise<FormattedTicketOrder> {
-  const [order] = await db
+  let [order] = await db
     .select()
     .from(ticketOrders)
     .where(eq(ticketOrders.id, orderId))
@@ -466,18 +592,38 @@ export async function cancelTicketOrder(
     throw new ForbiddenError('Access denied', 'not_owner_or_admin');
   }
 
-  if (order.status !== 'confirmed') {
+  const [expired] = await expireOverdueVnpayTicketOrders({ orderId });
+  if (expired) order = expired;
+
+  const isPendingVnpay =
+    Boolean(order.vnpayExpiresAt) &&
+    order.status === 'pending' &&
+    order.paymentStatus === 'unpaid';
+  const isConfirmedSimulation = !order.vnpayExpiresAt && order.status === 'confirmed';
+
+  if (!isPendingVnpay && !isConfirmedSimulation) {
     throw new BadRequestError('Order is not cancellable', 'order_not_cancellable');
   }
 
-  if (isVisitDateNotFutureVN(order.visitDate)) {
+  if (!isPendingVnpay && isVisitDateNotFutureVN(order.visitDate)) {
     throw new BadRequestError('Visit date has passed or is today', 'visit_date_passed');
   }
 
+  const expectedStatus = isPendingVnpay ? 'pending' : 'confirmed';
   const [updated] = await db
     .update(ticketOrders)
-    .set({ status: 'cancelled' })
-    .where(and(eq(ticketOrders.id, orderId), eq(ticketOrders.status, 'confirmed')))
+    .set(
+      isPendingVnpay
+        ? { status: 'cancelled', paymentStatus: 'failed' }
+        : { status: 'cancelled' }
+    )
+    .where(
+      and(
+        eq(ticketOrders.id, orderId),
+        eq(ticketOrders.status, expectedStatus),
+        ...(isPendingVnpay ? [eq(ticketOrders.paymentStatus, 'unpaid')] : [])
+      )
+    )
     .returning();
 
   if (!updated) {
@@ -513,6 +659,14 @@ export async function listAdminMuseumTicketOrders(
   const allowed = await canManageMuseum(userId, museumId);
   if (!allowed) {
     throw new ForbiddenError('Museum admin access required', 'not_museum_admin');
+  }
+
+  if (
+    !options.status ||
+    options.status === 'pending' ||
+    options.status === 'cancelled'
+  ) {
+    await expireOverdueVnpayTicketOrders({ museumId });
   }
 
   const conditions = [eq(ticketOrders.museumId, museumId)];

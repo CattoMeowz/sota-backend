@@ -1,5 +1,6 @@
+import { createHmac, randomUUID } from 'node:crypto';
 import request from 'supertest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTableName } from 'drizzle-orm';
 import { createApp } from '../../src/app';
 import { getTodayVN } from '../../src/lib/timezone';
@@ -48,11 +49,13 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
   interface FilterConditions {
     eq: Record<string, unknown>;
     in: Record<string, unknown[]>;
+    lte: Record<string, unknown>;
+    isNotNull: Set<string>;
   }
 
   function extractFilters(
     node: unknown,
-    out: FilterConditions = { eq: {}, in: {} }
+    out: FilterConditions = { eq: {}, in: {}, lte: {}, isNotNull: new Set() }
   ): FilterConditions {
     if (!node || typeof node !== 'object') {
       return out;
@@ -63,7 +66,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     }
 
     let currentCol: string | null = null;
-    let isIn = false;
+    let op: 'eq' | 'in' | 'lte' | null = null;
 
     for (const chunk of chunks) {
       if (chunk && typeof chunk === 'object') {
@@ -72,20 +75,32 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           extractFilters(candidate, out);
         } else if (typeof candidate.name === 'string' && candidate.table) {
           currentCol = candidate.name;
-        } else if (
-          Array.isArray(candidate.value) &&
-          candidate.value.some(
-            (v: any) => typeof v === 'string' && v.includes('in')
-          )
-        ) {
-          isIn = true;
-        } else if (Array.isArray(candidate) && isIn && currentCol) {
+          op = null;
+        } else if (Array.isArray(candidate.value)) {
+          const text = candidate.value
+            .filter((v: any) => typeof v === 'string')
+            .join('')
+            .toLowerCase();
+          if (text.includes('is not null') && currentCol) {
+            out.isNotNull.add(currentCol);
+            currentCol = null;
+            op = null;
+          } else if (text.includes('<=')) {
+            op = 'lte';
+          } else if (text.includes('=')) {
+            op = 'eq';
+          } else if (text.includes('in')) {
+            op = 'in';
+          }
+        } else if (Array.isArray(candidate) && op === 'in' && currentCol) {
           out.in[currentCol] = candidate.map((p: any) => p?.value ?? p);
           currentCol = null;
-          isIn = false;
+          op = null;
         } else if ('encoder' in candidate && currentCol) {
-          out.eq[currentCol] = candidate.value;
+          if (op === 'lte') out.lte[currentCol] = candidate.value;
+          else out.eq[currentCol] = candidate.value;
           currentCol = null;
+          op = null;
         }
       }
     }
@@ -285,7 +300,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           const inserted: any[] = [];
           for (const item of vals) {
             const now = new Date();
-            const id = item.id ?? `id-${Math.random().toString(36).slice(2, 10)}`;
+            const id = item.id ?? randomUUID();
             const record = {
               ...item,
               id,
@@ -315,29 +330,38 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     set: vi.fn((values: any) => ({
       where: vi.fn((cond: any) => {
         const filters = extractFilters(cond);
-        const targetId = (filters.eq.id ?? '') as string;
+        const targetId = filters.eq.id as string | undefined;
+        const uidFilter = (filters.eq.user_id ?? filters.eq.userId) as string | undefined;
+        const midFilter = (filters.eq.museum_id ?? filters.eq.museumId) as string | undefined;
         const expectedStatus = filters.eq.status as string | undefined;
+        const expectedPaymentStatus = (filters.eq.payment_status ?? filters.eq.paymentStatus) as string | undefined;
+        const expLte = filters.lte.vnpay_expires_at ?? filters.lte.vnpayExpiresAt;
+        const requireVnpayExpiry = filters.isNotNull.has('vnpay_expires_at');
 
-        const order = targetId ? mockState.ticketOrders.get(targetId) : null;
-        if (!order) {
-          return { returning: vi.fn(async () => []) };
-        }
+        const updated: any[] = [];
+        for (const [id, order] of mockState.ticketOrders.entries()) {
+          if (targetId && id !== targetId) continue;
+          if (uidFilter && (order.userId ?? order.user_id) !== uidFilter) continue;
+          if (midFilter && (order.museumId ?? order.museum_id) !== midFilter) continue;
+          if (expectedStatus && order.status !== expectedStatus) continue;
+          if (expectedPaymentStatus && order.paymentStatus !== expectedPaymentStatus) continue;
+          if (requireVnpayExpiry && !order.vnpayExpiresAt) continue;
+          if (
+            expLte instanceof Date &&
+            (!(order.vnpayExpiresAt instanceof Date) ||
+              order.vnpayExpiresAt.getTime() > expLte.getTime())
+          ) {
+            continue;
+          }
 
-        if (expectedStatus && order.status !== expectedStatus) {
-          return { returning: vi.fn(async () => []) };
+          Object.assign(order, values);
+          order.updatedAt = new Date();
+          mockState.ticketOrders.set(id, order);
+          updated.push(order);
         }
-
-        if (values.status) {
-          order.status = values.status;
-        }
-        if (values.usedAt) {
-          order.usedAt = values.usedAt;
-        }
-        order.updatedAt = new Date();
-        mockState.ticketOrders.set(targetId, order);
 
         return {
-          returning: vi.fn(async () => [order]),
+          returning: vi.fn(async () => updated),
         };
       }),
     })),
@@ -1202,6 +1226,208 @@ describe('Ticket Orders API', () => {
 
       expect(successRes.body.data.ok).toBe(true);
       expect(errorRes.body.error?.code).toBe('already_used');
+    });
+  });
+
+  describe('VNPay Sandbox ticket checkout and IPN', () => {
+    const secret = 'sandbox-ticket-fixture';
+    const merchant = 'TESTTKT1';
+    const startTicketVnpay = (
+      items: Array<{ ticket_type_id: string; quantity: number }>,
+      expectedTotal = '200000.00'
+    ) =>
+      request(app)
+        .post('/api/v1/ticket-orders/vnpay-checkout')
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({
+          museum_id: validMuseumId,
+          visit_date: getTodayVN(),
+          time_slot: '09:00-11:00',
+          items,
+          expected_total: expectedTotal,
+        });
+
+    function ipn(
+      orderId: string,
+      { amount = '20000000', response = '00', status = '00', valid = true } = {}
+    ) {
+      const fields: Record<string, string> = {
+        vnp_Amount: amount,
+        vnp_ResponseCode: response,
+        vnp_TransactionStatus: status,
+        vnp_TmnCode: merchant,
+        vnp_TxnRef: orderId.replaceAll('-', ''),
+        vnp_TransactionNo: '87654321',
+      };
+      const plain = Object.keys(fields)
+        .sort()
+        .map((key) => `${key}=${fields[key]}`)
+        .join('&');
+      fields.vnp_SecureHash = createHmac('sha512', valid ? secret : 'wrong-secret')
+        .update(plain)
+        .digest('hex');
+      return request(app).get('/api/v1/payments/vnpay/ipn').query(fields);
+    }
+
+    beforeEach(() => {
+      vi.stubEnv('VNPAY_SANDBOX_TMN_CODE', merchant);
+      vi.stubEnv('VNPAY_SANDBOX_HASH_SECRET', secret);
+      vi.stubEnv('VNPAY_SANDBOX_RETURN_URL', 'https://frontend.example/gio-hang/ket-qua-vnpay');
+    });
+
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('defers entry_code and invoice until a matching signed IPN confirms payment', async () => {
+      const res = await startTicketVnpay([{ ticket_type_id: validTypeId1, quantity: 2 }]);
+      expect(res.status).toBe(201);
+      const { order_id: orderId, payment_url: paymentUrl } = res.body.data;
+      const gateway = new URL(paymentUrl);
+      expect(gateway.origin).toBe('https://sandbox.vnpayment.vn');
+      expect(gateway.searchParams.get('vnp_Amount')).toBe('20000000');
+      expect(gateway.searchParams.get('vnp_ReturnUrl')).toBe(
+        'https://frontend.example/dat-ve/ket-qua-vnpay'
+      );
+      expect(mockState.ticketOrders.get(orderId)).toMatchObject({
+        status: 'pending',
+        paymentStatus: 'unpaid',
+        entryCode: null,
+      });
+      expect(mockState.ticketInvoices.size).toBe(0);
+
+      const linkRes = await request(app)
+        .get(`/api/v1/ticket-orders/${orderId}/vnpay-link`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(linkRes.status).toBe(200);
+      expect(new URL(linkRes.body.data.payment_url).searchParams.get('vnp_ReturnUrl')).toBe(
+        'https://frontend.example/dat-ve/ket-qua-vnpay'
+      );
+
+      expect((await ipn(orderId, { valid: false })).body.RspCode).toBe('97');
+      expect((await ipn(orderId, { amount: '10000000' })).body.RspCode).toBe('04');
+      expect((await ipn(orderId, { status: '01' })).body.RspCode).toBe('99');
+      expect(mockState.ticketInvoices.size).toBe(0);
+
+      expect((await ipn(orderId)).body.RspCode).toBe('00');
+      expect((await ipn(orderId)).body.RspCode).toBe('02');
+      const confirmed = mockState.ticketOrders.get(orderId);
+      expect(confirmed).toMatchObject({
+        status: 'confirmed',
+        paymentStatus: 'paid',
+        vnpayTransactionNo: '87654321',
+      });
+      expect(typeof confirmed.entryCode).toBe('string');
+      expect(mockState.ticketInvoices.size).toBe(1);
+    });
+
+    it('rejects free or changed totals and marks failed IPN orders cancelled/failed', async () => {
+      mockState.ticketTypes.set('55555555-5555-4555-8555-555555555555', {
+        id: '55555555-5555-4555-8555-555555555555',
+        museumId: validMuseumId,
+        name: 'Free Pass',
+        price: '0.00',
+        isAvailable: true,
+      });
+
+      const freeRes = await startTicketVnpay(
+        [{ ticket_type_id: '55555555-5555-4555-8555-555555555555', quantity: 1 }],
+        '10000.00'
+      );
+      expect(freeRes.status).toBe(400);
+      expect(freeRes.body.error?.code).toBe('vnpay_not_required');
+
+      const changedRes = await startTicketVnpay(
+        [{ ticket_type_id: validTypeId1, quantity: 2 }],
+        '150000.00'
+      );
+      expect(changedRes.status).toBe(400);
+      expect(changedRes.body.error?.code).toBe('price_changed');
+
+      const created = await startTicketVnpay([{ ticket_type_id: validTypeId1, quantity: 2 }]);
+      const orderId = created.body.data.order_id;
+      expect((await ipn(orderId, { response: '24', status: '02' })).body.RspCode).toBe('00');
+      expect(mockState.ticketOrders.get(orderId)).toMatchObject({
+        status: 'cancelled',
+        paymentStatus: 'failed',
+        entryCode: null,
+      });
+      expect(mockState.ticketInvoices.size).toBe(0);
+    });
+
+    it('lazily expires overdue pending ticket orders and allows cancelling pending unpaid VNPay orders', async () => {
+      const expiredRes = await startTicketVnpay([{ ticket_type_id: validTypeId1, quantity: 2 }]);
+      const expiredOrderId = expiredRes.body.data.order_id;
+      mockState.ticketOrders.get(expiredOrderId).vnpayExpiresAt = new Date(Date.now() - 1000);
+
+      const getRes = await request(app)
+        .get(`/api/v1/ticket-orders/${expiredOrderId}`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(getRes.status).toBe(200);
+      expect(getRes.body.data.order).toMatchObject({
+        status: 'cancelled',
+        payment_status: 'failed',
+      });
+
+      const linkRes = await request(app)
+        .get(`/api/v1/ticket-orders/${expiredOrderId}/vnpay-link`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(linkRes.status).toBe(400);
+      expect(linkRes.body.error?.code).toBe('vnpay_not_active');
+
+      const pendingRes = await startTicketVnpay([{ ticket_type_id: validTypeId1, quantity: 2 }]);
+      const pendingOrderId = pendingRes.body.data.order_id;
+      const cancelRes = await request(app)
+        .post(`/api/v1/ticket-orders/${pendingOrderId}/cancel`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(cancelRes.status).toBe(200);
+      expect(cancelRes.body.data).toMatchObject({
+        status: 'cancelled',
+        payment_status: 'failed',
+      });
+    });
+
+    it('blocks cancelling confirmed paid VNPay ticket orders', async () => {
+      const created = await startTicketVnpay([{ ticket_type_id: validTypeId1, quantity: 2 }]);
+      const orderId = created.body.data.order_id;
+      expect((await ipn(orderId)).body.RspCode).toBe('00');
+
+      const cancelPaid = await request(app)
+        .post(`/api/v1/ticket-orders/${orderId}/cancel`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(cancelPaid.status).toBe(400);
+      expect(cancelPaid.body.error?.code).toBe('order_not_cancellable');
+    });
+
+    it('lazily expires overdue pending VNPay ticket orders in user and admin list endpoints', async () => {
+      const first = await startTicketVnpay([{ ticket_type_id: validTypeId1, quantity: 2 }]);
+      const second = await startTicketVnpay([{ ticket_type_id: validTypeId1, quantity: 2 }]);
+      const firstId = first.body.data.order_id;
+      const secondId = second.body.data.order_id;
+      mockState.ticketOrders.get(firstId).vnpayExpiresAt = new Date(Date.now() - 1000);
+      mockState.ticketOrders.get(secondId).vnpayExpiresAt = new Date(Date.now() - 1000);
+
+      const userList = await request(app)
+        .get('/api/v1/ticket-orders')
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(userList.status).toBe(200);
+      expect(userList.body.data).toHaveLength(2);
+      expect(
+        userList.body.data.every(
+          (o: any) => o.status === 'cancelled' && o.payment_status === 'failed'
+        )
+      ).toBe(true);
+
+      const pendingAdminList = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/ticket-orders?status=pending`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(pendingAdminList.status).toBe(200);
+      expect(pendingAdminList.body.pagination.total).toBe(0);
+      expect(pendingAdminList.body.data).toHaveLength(0);
+
+      const cancelledAdminList = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/ticket-orders?status=cancelled`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(cancelledAdminList.status).toBe(200);
+      expect(cancelledAdminList.body.pagination.total).toBe(2);
     });
   });
 });

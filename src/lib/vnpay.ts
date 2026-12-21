@@ -36,8 +36,15 @@ function dateInVietnam(date: Date) {
   return new Date(date.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 19).replace(/\D/g, '');
 }
 
+export function vnpayReturnUrl(
+  config: VnpayConfig,
+  pathname: '/gio-hang/ket-qua-vnpay' | '/dat-ve/ket-qua-vnpay'
+) {
+  return new URL(pathname, config.returnUrl).toString();
+}
+
 export function buildVnpayUrl(config: VnpayConfig, input: {
-  orderId: string; total: string; ip: string; createdAt: Date; expiresAt: Date;
+  orderId: string; total: string; ip: string; createdAt: Date; expiresAt: Date; returnUrl?: string;
 }) {
   const parameters = canonical({
     vnp_Version: '2.1.0',
@@ -49,7 +56,7 @@ export function buildVnpayUrl(config: VnpayConfig, input: {
     vnp_OrderInfo: 'Thanh toan thu nghiem SOTA',
     vnp_OrderType: 'other',
     vnp_Locale: 'vn',
-    vnp_ReturnUrl: config.returnUrl,
+    vnp_ReturnUrl: input.returnUrl ?? config.returnUrl,
     vnp_IpAddr: input.ip.replace(/^::ffff:/, ''),
     vnp_CreateDate: dateInVietnam(input.createdAt),
     vnp_ExpireDate: dateInVietnam(input.expiresAt),
