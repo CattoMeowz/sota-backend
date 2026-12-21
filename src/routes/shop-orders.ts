@@ -25,6 +25,7 @@ import {
   prepareVnpayCheckout,
   type FormattedShopOrder,
 } from '../services/shop-orders';
+import { applyTicketVnpayIpn } from '../services/ticket-orders';
 
 export const shopOrdersRouter = Router();
 
@@ -147,7 +148,8 @@ shopOrdersRouter.get('/payments/vnpay/ipn', async (req, res) => {
   const event = verifyVnpayIpn(req.query, config);
   if (!event) return res.json({ RspCode: '97', Message: 'Invalid signature or payload' });
   try {
-    const code = await applyVnpayIpn(event);
+    let code = await applyVnpayIpn(event);
+    if (code === '01') code = await applyTicketVnpayIpn(event);
     return res.json({ RspCode: code, Message: code === '00' ? 'Confirm Success' : 'Order not updated' });
   } catch {
     return res.json({ RspCode: '99', Message: 'Unable to update order' });
