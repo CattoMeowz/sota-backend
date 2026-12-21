@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -283,6 +284,108 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
       expect(orders[0].id).toBe(firstOrder.body.data.order.id);
       expect(items).toHaveLength(1);
       expect(invoices).toHaveLength(1);
+    });
+
+    it('handles VNPay ticket checkout, IPN confirmation, non-cancellable paid orders, and lazy expiry on lists', async () => {
+      const secret = 'pg-integration-vnpay-secret';
+      const merchant = 'PGINT001';
+      vi.stubEnv('VNPAY_SANDBOX_TMN_CODE', merchant);
+      vi.stubEnv('VNPAY_SANDBOX_HASH_SECRET', secret);
+      vi.stubEnv('VNPAY_SANDBOX_RETURN_URL', 'https://frontend.example/gio-hang/ket-qua-vnpay');
+
+      try {
+        const admin = await seedAuthUser({ email: 'vnpay-ticket-admin@test.local' });
+        const buyer = await seedAuthUser({ email: 'vnpay-ticket-buyer@test.local' });
+        const museum = await seedMuseum({ status: 'published' });
+        await assignMuseumAdmin(museum.id, admin.id, 'active');
+        const paidTicket = await seedTicketType(museum.id, { price: '100000.00' });
+        const visitDate = shiftVnDate(getTodayVN(), 2);
+
+        const checkout = await request(ctx.app)
+          .post('/api/v1/ticket-orders/vnpay-checkout')
+          .set('Authorization', `Bearer ${buyer.token}`)
+          .send({
+            museum_id: museum.id,
+            visit_date: visitDate,
+            time_slot: '09:00-11:00',
+            items: [{ ticket_type_id: paidTicket.id, quantity: 2 }],
+            expected_total: '200000.00',
+          });
+        expect(checkout.status).toBe(201);
+        const orderId = checkout.body.data.order_id as string;
+
+        const fields: Record<string, string> = {
+          vnp_Amount: '20000000',
+          vnp_ResponseCode: '00',
+          vnp_TransactionStatus: '00',
+          vnp_TmnCode: merchant,
+          vnp_TxnRef: orderId.replaceAll('-', ''),
+          vnp_TransactionNo: '99887766',
+        };
+        const plain = Object.keys(fields)
+          .sort()
+          .map((key) => `${key}=${fields[key]}`)
+          .join('&');
+        fields.vnp_SecureHash = createHmac('sha512', secret).update(plain).digest('hex');
+
+        const ipnRes = await request(ctx.app).get('/api/v1/payments/vnpay/ipn').query(fields);
+        expect(ipnRes.status).toBe(200);
+        expect(ipnRes.body.RspCode).toBe('00');
+
+        const cancelPaid = await request(ctx.app)
+          .post(`/api/v1/ticket-orders/${orderId}/cancel`)
+          .set('Authorization', `Bearer ${buyer.token}`);
+        expect(cancelPaid.status).toBe(400);
+        expect(cancelPaid.body.error.code).toBe('order_not_cancellable');
+
+        const [confirmedOrder] = await ctx.db
+          .select()
+          .from(ctx.schema.ticketOrders)
+          .where(eq(ctx.schema.ticketOrders.id, orderId));
+        expect(confirmedOrder.status).toBe('confirmed');
+        expect(confirmedOrder.paymentStatus).toBe('paid');
+        expect(confirmedOrder.entryCode).toBeTruthy();
+
+        const invoices = await ctx.db
+          .select()
+          .from(ctx.schema.ticketInvoices)
+          .where(eq(ctx.schema.ticketInvoices.ticketOrderId, orderId));
+        expect(invoices).toHaveLength(1);
+        expect(invoices[0].invoiceNumber).toMatch(/^TKT-\d+$/);
+
+        const expiringCheckout = await request(ctx.app)
+          .post('/api/v1/ticket-orders/vnpay-checkout')
+          .set('Authorization', `Bearer ${buyer.token}`)
+          .send({
+            museum_id: museum.id,
+            visit_date: visitDate,
+            time_slot: '11:00-13:00',
+            items: [{ ticket_type_id: paidTicket.id, quantity: 1 }],
+            expected_total: '100000.00',
+          });
+        expect(expiringCheckout.status).toBe(201);
+        const expiringOrderId = expiringCheckout.body.data.order_id as string;
+
+        await ctx.db
+          .update(ctx.schema.ticketOrders)
+          .set({ vnpayExpiresAt: new Date(Date.now() - 60_000) })
+          .where(eq(ctx.schema.ticketOrders.id, expiringOrderId));
+
+        const adminPending = await request(ctx.app)
+          .get(`/api/v1/admin/museums/${museum.id}/ticket-orders?status=pending`)
+          .set('Authorization', `Bearer ${admin.token}`);
+        expect(adminPending.status).toBe(200);
+        expect(adminPending.body.pagination.total).toBe(0);
+
+        const userList = await request(ctx.app)
+          .get('/api/v1/ticket-orders')
+          .set('Authorization', `Bearer ${buyer.token}`);
+        expect(userList.status).toBe(200);
+        const expiredRow = userList.body.data.find((o: any) => o.id === expiringOrderId);
+        expect(expiredRow).toMatchObject({ status: 'cancelled', payment_status: 'failed' });
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 

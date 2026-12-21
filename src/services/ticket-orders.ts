@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNotNull, lte } from 'drizzle-orm';
 import { db } from '../db';
 import {
   museums,
@@ -431,6 +431,27 @@ export async function applyTicketVnpayIpn(
   });
 }
 
+async function expireOverdueVnpayTicketOrders(
+  filter: { userId?: string; museumId?: string; orderId?: string },
+  now = new Date()
+) {
+  const conditions = [
+    eq(ticketOrders.status, 'pending'),
+    eq(ticketOrders.paymentStatus, 'unpaid'),
+    isNotNull(ticketOrders.vnpayExpiresAt),
+    lte(ticketOrders.vnpayExpiresAt, now),
+  ];
+  if (filter.userId) conditions.push(eq(ticketOrders.userId, filter.userId));
+  if (filter.museumId) conditions.push(eq(ticketOrders.museumId, filter.museumId));
+  if (filter.orderId) conditions.push(eq(ticketOrders.id, filter.orderId));
+
+  return await db
+    .update(ticketOrders)
+    .set({ status: 'cancelled', paymentStatus: 'failed' })
+    .where(and(...conditions))
+    .returning();
+}
+
 /**
  * Returns paginated list of ticket orders placed by the current user.
  */
@@ -439,6 +460,8 @@ export async function listUserTicketOrders(
   limit: number,
   offset: number
 ): Promise<{ orders: FormattedTicketOrder[]; total: number }> {
+  await expireOverdueVnpayTicketOrders({ userId });
+
   const [{ total }] = await db
     .select({ total: count() })
     .from(ticketOrders)
@@ -521,25 +544,8 @@ export async function getTicketOrderById(
     throw new ForbiddenError('Access denied', 'not_owner_or_admin');
   }
 
-  if (
-    order.status === 'pending' &&
-    order.paymentStatus === 'unpaid' &&
-    order.vnpayExpiresAt &&
-    order.vnpayExpiresAt <= new Date()
-  ) {
-    const [expired] = await db
-      .update(ticketOrders)
-      .set({ status: 'cancelled', paymentStatus: 'failed' })
-      .where(
-        and(
-          eq(ticketOrders.id, orderId),
-          eq(ticketOrders.status, 'pending'),
-          eq(ticketOrders.paymentStatus, 'unpaid')
-        )
-      )
-      .returning();
-    if (expired) order = expired;
-  }
+  const [expired] = await expireOverdueVnpayTicketOrders({ orderId });
+  if (expired) order = expired;
 
   const [itemRows, [invoiceRow]] = await Promise.all([
     fetchTicketOrderItemsWithNames([orderId]),
@@ -586,32 +592,16 @@ export async function cancelTicketOrder(
     throw new ForbiddenError('Access denied', 'not_owner_or_admin');
   }
 
-  if (
-    order.status === 'pending' &&
-    order.paymentStatus === 'unpaid' &&
-    order.vnpayExpiresAt &&
-    order.vnpayExpiresAt <= new Date()
-  ) {
-    const [expired] = await db
-      .update(ticketOrders)
-      .set({ status: 'cancelled', paymentStatus: 'failed' })
-      .where(
-        and(
-          eq(ticketOrders.id, orderId),
-          eq(ticketOrders.status, 'pending'),
-          eq(ticketOrders.paymentStatus, 'unpaid')
-        )
-      )
-      .returning();
-    if (expired) order = expired;
-  }
+  const [expired] = await expireOverdueVnpayTicketOrders({ orderId });
+  if (expired) order = expired;
 
   const isPendingVnpay =
     Boolean(order.vnpayExpiresAt) &&
     order.status === 'pending' &&
     order.paymentStatus === 'unpaid';
+  const isConfirmedSimulation = !order.vnpayExpiresAt && order.status === 'confirmed';
 
-  if (!isPendingVnpay && order.status !== 'confirmed') {
+  if (!isPendingVnpay && !isConfirmedSimulation) {
     throw new BadRequestError('Order is not cancellable', 'order_not_cancellable');
   }
 
@@ -670,6 +660,8 @@ export async function listAdminMuseumTicketOrders(
   if (!allowed) {
     throw new ForbiddenError('Museum admin access required', 'not_museum_admin');
   }
+
+  await expireOverdueVnpayTicketOrders({ museumId });
 
   const conditions = [eq(ticketOrders.museumId, museumId)];
   if (options.visit_date) {
