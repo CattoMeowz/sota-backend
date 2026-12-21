@@ -661,7 +661,13 @@ export async function listAdminMuseumTicketOrders(
     throw new ForbiddenError('Museum admin access required', 'not_museum_admin');
   }
 
-  await expireOverdueVnpayTicketOrders({ museumId });
+  if (
+    !options.status ||
+    options.status === 'pending' ||
+    options.status === 'cancelled'
+  ) {
+    await expireOverdueVnpayTicketOrders({ museumId });
+  }
 
   const conditions = [eq(ticketOrders.museumId, museumId)];
   if (options.visit_date) {
