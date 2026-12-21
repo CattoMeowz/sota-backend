@@ -67,11 +67,13 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
   interface FilterConditions {
     eq: Record<string, unknown>;
     in: Record<string, unknown[]>;
+    lte: Record<string, unknown>;
+    isNotNull: Set<string>;
   }
 
   function extractFilters(
     node: unknown,
-    out: FilterConditions = { eq: {}, in: {} }
+    out: FilterConditions = { eq: {}, in: {}, lte: {}, isNotNull: new Set() }
   ): FilterConditions {
     if (!node || typeof node !== 'object') {
       return out;
@@ -82,7 +84,7 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     }
 
     let currentCol: string | null = null;
-    let isIn = false;
+    let op: 'eq' | 'in' | 'lte' | null = null;
 
     for (const chunk of chunks) {
       if (chunk && typeof chunk === 'object') {
@@ -91,20 +93,32 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           extractFilters(candidate, out);
         } else if (typeof candidate.name === 'string' && candidate.table) {
           currentCol = candidate.name;
-        } else if (
-          Array.isArray(candidate.value) &&
-          candidate.value.some(
-            (v: any) => typeof v === 'string' && v.includes('in')
-          )
-        ) {
-          isIn = true;
-        } else if (Array.isArray(candidate) && isIn && currentCol) {
+          op = null;
+        } else if (Array.isArray(candidate.value)) {
+          const text = candidate.value
+            .filter((v: any) => typeof v === 'string')
+            .join('')
+            .toLowerCase();
+          if (text.includes('is not null') && currentCol) {
+            out.isNotNull.add(currentCol);
+            currentCol = null;
+            op = null;
+          } else if (text.includes('<=')) {
+            op = 'lte';
+          } else if (text.includes('=')) {
+            op = 'eq';
+          } else if (text.includes('in')) {
+            op = 'in';
+          }
+        } else if (Array.isArray(candidate) && op === 'in' && currentCol) {
           out.in[currentCol] = candidate.map((p: any) => p?.value ?? p);
           currentCol = null;
-          isIn = false;
+          op = null;
         } else if ('encoder' in candidate && currentCol) {
-          out.eq[currentCol] = candidate.value;
+          if (op === 'lte') out.lte[currentCol] = candidate.value;
+          else out.eq[currentCol] = candidate.value;
           currentCol = null;
+          op = null;
         }
       }
     }
@@ -196,14 +210,17 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
     }
 
     if (tableName === 'shop_orders') {
-      const idFilter = filters.eq.id;
-      if (idFilter) {
-        const o = mockState.shopOrders.get(String(idFilter));
-        return o ? [o] : [];
-      }
       let list = Array.from(mockState.shopOrders.values());
+      if (filters.in.id && Array.isArray(filters.in.id)) {
+        list = list.filter((o) => filters.in.id.includes(o.id));
+      } else if (filters.eq.id) {
+        list = list.filter((o) => o.id === String(filters.eq.id));
+      }
       if (filters.eq.vnpay_cart_id) {
         list = list.filter((order) => order.vnpayCartId === filters.eq.vnpay_cart_id);
+      }
+      if (filters.isNotNull.has('vnpay_cart_id')) {
+        list = list.filter((order) => Boolean(order.vnpayCartId));
       }
       const uidFilter = filters.eq.userId ?? filters.eq.user_id;
       if (uidFilter) {
@@ -216,6 +233,16 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
       const statusFilter = filters.eq.status;
       if (statusFilter) {
         list = list.filter((o) => o.status === statusFilter);
+      }
+      const payStatusFilter = filters.eq.payment_status ?? filters.eq.paymentStatus;
+      if (payStatusFilter) {
+        list = list.filter((o) => (o.paymentStatus ?? o.payment_status) === payStatusFilter);
+      }
+      const expLte = filters.lte.vnpay_expires_at ?? filters.lte.vnpayExpiresAt;
+      if (expLte instanceof Date) {
+        list = list.filter(
+          (o) => o.vnpayExpiresAt instanceof Date && o.vnpayExpiresAt.getTime() <= expLte.getTime()
+        );
       }
       if (fields && 'total' in fields) {
         return [{ total: list.length }];
@@ -368,6 +395,10 @@ const { mockGetUser, mockState, mockDb } = vi.hoisted(() => {
           }
           const statusCondition = filters.eq.status;
           if (statusCondition && order.status !== statusCondition) {
+            return { returning: vi.fn(async () => []) };
+          }
+          const paymentStatusCondition = filters.eq.payment_status ?? filters.eq.paymentStatus;
+          if (paymentStatusCondition && order.paymentStatus !== paymentStatusCondition) {
             return { returning: vi.fn(async () => []) };
           }
           Object.assign(order, values);
@@ -1104,6 +1135,111 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
       expect(mockState.shopOrders.get(orderId)).toMatchObject({ status: 'cancelled', paymentStatus: 'failed' });
       expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(10);
       expect(mockState.shopInvoices.size).toBe(0);
+    });
+
+    it('lazily releases expired pending VNPay holds during a subsequent checkout', async () => {
+      const product = mockState.products.get(validProductId1)!;
+      product.stockQuantity = 2;
+      const initiated = await startSandbox();
+      expect(initiated.status).toBe(201);
+      const expiredOrderId = initiated.body.data.order_id;
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(0);
+
+      // Simulate expiry without IPN and a new active cart checkout on the same museum/product
+      mockState.shopOrders.get(expiredOrderId)!.vnpayExpiresAt = new Date(Date.now() - 1000);
+      const newCartId = '33333333-3333-4333-8333-333333333399';
+      mockState.carts.set(newCartId, {
+        id: newCartId,
+        userId: validUserId,
+        museumId: validMuseumId,
+        status: 'active',
+      });
+      mockState.cartItems.push({
+        id: '44444444-4444-4444-8444-444444444499',
+        cartId: newCartId,
+        productId: validProductId1,
+        quantity: 2,
+      });
+
+      const checkoutRes = await request(app)
+        .post(`/api/v1/carts/${newCartId}/checkout`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send(validCheckoutBody);
+
+      expect(checkoutRes.status).toBe(201);
+      expect(mockState.shopOrders.get(expiredOrderId)).toMatchObject({
+        status: 'cancelled',
+        paymentStatus: 'failed',
+      });
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(0);
+    });
+
+    it('lazily releases an expired pending VNPay order once on GET /shop-orders/:id', async () => {
+      const initiated = await startSandbox();
+      const orderId = initiated.body.data.order_id;
+      mockState.shopOrders.get(orderId)!.vnpayExpiresAt = new Date(Date.now() - 1000);
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(8);
+
+      const firstGet = await request(app)
+        .get(`/api/v1/shop-orders/${orderId}`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(firstGet.status).toBe(200);
+      expect(firstGet.body.data.order).toMatchObject({
+        status: 'cancelled',
+        payment_status: 'failed',
+      });
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(10);
+
+      const secondGet = await request(app)
+        .get(`/api/v1/shop-orders/${orderId}`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(secondGet.status).toBe(200);
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(10);
+    });
+
+    it('cancels pending unpaid VNPay orders immediately and still blocks cancelling paid VNPay orders', async () => {
+      const first = await startSandbox();
+      const pendingOrderId = first.body.data.order_id;
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(8);
+
+      const cancelPending = await request(app)
+        .post(`/api/v1/shop-orders/${pendingOrderId}/cancel`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(cancelPending.status).toBe(200);
+      expect(cancelPending.body.data).toMatchObject({
+        status: 'cancelled',
+        payment_status: 'failed',
+      });
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(10);
+      expect((await ipn(pendingOrderId)).body.RspCode).toBe('02');
+
+      // Confirmed/paid VNPay order must remain non-cancellable
+      const paidCartId = '33333333-3333-4333-8333-333333333398';
+      mockState.carts.set(paidCartId, {
+        id: paidCartId,
+        userId: validUserId,
+        museumId: validMuseumId,
+        status: 'active',
+      });
+      mockState.cartItems.push({
+        id: '44444444-4444-4444-8444-444444444498',
+        cartId: paidCartId,
+        productId: validProductId1,
+        quantity: 1,
+      });
+      const second = await request(app)
+        .post(`/api/v1/carts/${paidCartId}/vnpay-checkout`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ ...validCheckoutBody, expected_total: '180000.00' });
+      expect(second.status).toBe(201);
+      const paidOrderId = second.body.data.order_id;
+      expect((await ipn(paidOrderId, { amount: '18000000' })).body.RspCode).toBe('00');
+
+      const cancelPaid = await request(app)
+        .post(`/api/v1/shop-orders/${paidOrderId}/cancel`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(cancelPaid.status).toBe(400);
+      expect(cancelPaid.body.error?.code).toBe('order_not_cancellable');
     });
   });
 
