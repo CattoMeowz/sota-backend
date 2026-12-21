@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import { db } from '../db';
 import {
   museums,
@@ -129,7 +129,7 @@ function statsDateRange(query: AdminMuseumStatsQuery) {
   return { from, to, ...getVnDateRangeHalfOpenUtc(from, to) };
 }
 
-/** Overview figures and paid order series by order creation date in Vietnam. */
+/** Overview figures and non-cancelled paid order series by order creation date in Vietnam. */
 export async function getAdminMuseumStats(
   userId: string,
   museumId: string,
@@ -151,6 +151,7 @@ export async function getAdminMuseumStats(
           and(
             eq(ticketOrders.museumId, museumId),
             eq(ticketOrders.paymentStatus, 'paid'),
+            ne(ticketOrders.status, 'cancelled'),
             gte(ticketOrders.createdAt, startUtc),
             lt(ticketOrders.createdAt, endExclusiveUtc)
           )
@@ -166,6 +167,7 @@ export async function getAdminMuseumStats(
           and(
             eq(shopOrders.museumId, museumId),
             eq(shopOrders.paymentStatus, 'paid'),
+            ne(shopOrders.status, 'cancelled'),
             gte(shopOrders.createdAt, startUtc),
             lt(shopOrders.createdAt, endExclusiveUtc)
           )
@@ -345,9 +347,11 @@ export async function getAdminMuseumReport(
     };
   }
 
+  // Only count paid ticket orders that have not been cancelled.
   const paidInPeriod = and(
     eq(ticketOrders.museumId, museumId),
     eq(ticketOrders.paymentStatus, 'paid'),
+    ne(ticketOrders.status, 'cancelled'),
     gte(ticketOrders.createdAt, startUtc),
     lt(ticketOrders.createdAt, endExclusiveUtc)
   );
