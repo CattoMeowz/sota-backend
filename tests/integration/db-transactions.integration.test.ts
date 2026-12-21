@@ -725,6 +725,150 @@ describe.skipIf(!hasTestDb)('Postgres Integration — Auth/RBAC & Transactions',
       expect(await ctx.db.select().from(ctx.schema.shopOrderItems)).toHaveLength(1);
       expect(await ctx.db.select().from(ctx.schema.shopInvoices)).toHaveLength(1);
     });
+
+    it('sweeps expired pending VNPay holds before admin status filtering and handles VNPay cancel rules', async () => {
+      const admin = await seedAuthUser({ email: 'vnpay-admin@test.local' });
+      const buyer = await seedAuthUser({ email: 'vnpay-buyer@test.local' });
+      await seedPublicUser(buyer.id);
+
+      const museum = await seedMuseum({ status: 'published' });
+      await assignMuseumAdmin(museum.id, admin.id, 'active');
+      const prodA = await seedProduct(museum.id, { price: '100000.00', stockQuantity: 5 });
+      const prodB = await seedProduct(museum.id, { price: '50000.00', stockQuantity: 5 });
+
+      const seedVnpayOrder = async (opts: {
+        status: 'pending' | 'confirmed';
+        paymentStatus: 'unpaid' | 'paid';
+        expiresAt: Date;
+        items: Array<{ productId: string; productName: string; unitPrice: string; quantity: number }>;
+      }) => {
+        const [cart] = await ctx.db
+          .insert(ctx.schema.carts)
+          .values({ userId: buyer.id, museumId: museum.id, status: 'converted' })
+          .returning();
+        const subtotal = opts.items
+          .reduce((sum, item) => sum + Number(item.unitPrice) * item.quantity, 0)
+          .toFixed(2);
+        const [order] = await ctx.db
+          .insert(ctx.schema.shopOrders)
+          .values({
+            userId: buyer.id,
+            museumId: museum.id,
+            status: opts.status,
+            paymentStatus: opts.paymentStatus,
+            vnpayCartId: cart.id,
+            vnpayExpiresAt: opts.expiresAt,
+            vnpayBillingEmail: 'vnpay-buyer@test.local',
+            subtotal,
+            shippingFee: '30000.00',
+            currency: 'VND',
+            shippingName: 'VNPay Buyer',
+            shippingPhone: '0900000001',
+            shippingAddress: '100 Main St',
+          })
+          .returning();
+        await ctx.db.insert(ctx.schema.shopOrderItems).values(
+          opts.items.map((item) => ({
+            orderId: order.id,
+            productId: item.productId,
+            productName: item.productName,
+            unitPrice: item.unitPrice,
+            quantity: item.quantity,
+          }))
+        );
+        return order;
+      };
+
+      const past = new Date(Date.now() - 60_000);
+      const future = new Date(Date.now() + 15 * 60_000);
+
+      // Simulate stock already reserved by 1 expired VNPay order (holds prodA x2, prodB x1)
+      // and 1 active pending VNPay order (holds prodA x1)
+      await ctx.db
+        .update(ctx.schema.souvenirProducts)
+        .set({ stockQuantity: 2 })
+        .where(eq(ctx.schema.souvenirProducts.id, prodA.id));
+      await ctx.db
+        .update(ctx.schema.souvenirProducts)
+        .set({ stockQuantity: 4 })
+        .where(eq(ctx.schema.souvenirProducts.id, prodB.id));
+
+      const expiredOrder = await seedVnpayOrder({
+        status: 'pending',
+        paymentStatus: 'unpaid',
+        expiresAt: past,
+        items: [
+          { productId: prodA.id, productName: prodA.name, unitPrice: '100000.00', quantity: 2 },
+          { productId: prodB.id, productName: prodB.name, unitPrice: '50000.00', quantity: 1 },
+        ],
+      });
+      const pendingOrder = await seedVnpayOrder({
+        status: 'pending',
+        paymentStatus: 'unpaid',
+        expiresAt: future,
+        items: [{ productId: prodA.id, productName: prodA.name, unitPrice: '100000.00', quantity: 1 }],
+      });
+      const paidOrder = await seedVnpayOrder({
+        status: 'confirmed',
+        paymentStatus: 'paid',
+        expiresAt: future,
+        items: [{ productId: prodB.id, productName: prodB.name, unitPrice: '50000.00', quantity: 1 }],
+      });
+
+      // ?status=pending sweeps expiredOrder BEFORE count/select, leaving only pendingOrder
+      const pendingRes = await request(ctx.app)
+        .get(`/api/v1/admin/museums/${museum.id}/shop-orders?status=pending`)
+        .set('Authorization', `Bearer ${admin.token}`);
+      expect(pendingRes.status).toBe(200);
+      expect(pendingRes.body.pagination.total).toBe(1);
+      expect(pendingRes.body.data.map((o: any) => o.id)).toEqual([pendingOrder.id]);
+
+      // ?status=cancelled returns the newly swept expiredOrder
+      const cancelledRes = await request(ctx.app)
+        .get(`/api/v1/admin/museums/${museum.id}/shop-orders?status=cancelled`)
+        .set('Authorization', `Bearer ${admin.token}`);
+      expect(cancelledRes.status).toBe(200);
+      expect(cancelledRes.body.pagination.total).toBe(1);
+      expect(cancelledRes.body.data[0]).toMatchObject({
+        id: expiredOrder.id,
+        status: 'cancelled',
+        payment_status: 'failed',
+      });
+
+      const [prodAAfterSweep] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, prodA.id));
+      const [prodBAfterSweep] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, prodB.id));
+      expect(prodAAfterSweep.stockQuantity).toBe(4);
+      expect(prodBAfterSweep.stockQuantity).toBe(5);
+
+      // Active pending/unpaid VNPay order can be cancelled and restores stock immediately
+      const cancelPending = await request(ctx.app)
+        .post(`/api/v1/shop-orders/${pendingOrder.id}/cancel`)
+        .set('Authorization', `Bearer ${buyer.token}`);
+      expect(cancelPending.status).toBe(200);
+      expect(cancelPending.body.data).toMatchObject({
+        status: 'cancelled',
+        payment_status: 'failed',
+      });
+
+      const [prodAAfterCancel] = await ctx.db
+        .select()
+        .from(ctx.schema.souvenirProducts)
+        .where(eq(ctx.schema.souvenirProducts.id, prodA.id));
+      expect(prodAAfterCancel.stockQuantity).toBe(5);
+
+      // Confirmed/paid VNPay order remains non-cancellable
+      const cancelPaid = await request(ctx.app)
+        .post(`/api/v1/shop-orders/${paidOrder.id}/cancel`)
+        .set('Authorization', `Bearer ${buyer.token}`);
+      expect(cancelPaid.status).toBe(400);
+      expect(cancelPaid.body.error.code).toBe('order_not_cancellable');
+    });
   });
 
   describe('Group 4: Partial unique indexes & media snake_case projection', () => {

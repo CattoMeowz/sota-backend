@@ -1241,6 +1241,104 @@ describe('Shop Orders API (Phases 4.1 & 4.2)', () => {
       expect(cancelPaid.status).toBe(400);
       expect(cancelPaid.body.error?.code).toBe('order_not_cancellable');
     });
+
+    it('sweeps expired pending VNPay orders before admin status filtering and total count', async () => {
+      const initiated = await startSandbox();
+      expect(initiated.status).toBe(201);
+      const expiredOrderId = initiated.body.data.order_id;
+      mockState.shopOrders.get(expiredOrderId)!.vnpayExpiresAt = new Date(Date.now() - 1000);
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(8);
+      expect(mockState.products.get(validProductId2)?.stockQuantity).toBe(19);
+
+      const pendingRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/shop-orders?status=pending`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(pendingRes.status).toBe(200);
+      expect(pendingRes.body.data).toEqual([]);
+      expect(pendingRes.body.pagination.total).toBe(0);
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(10);
+      expect(mockState.products.get(validProductId2)?.stockQuantity).toBe(20);
+
+      const cancelledRes = await request(app)
+        .get(`/api/v1/admin/museums/${validMuseumId}/shop-orders?status=cancelled`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(cancelledRes.status).toBe(200);
+      expect(cancelledRes.body.pagination.total).toBe(1);
+      expect(cancelledRes.body.data).toHaveLength(1);
+      expect(cancelledRes.body.data[0]).toMatchObject({
+        id: expiredOrderId,
+        status: 'cancelled',
+        payment_status: 'failed',
+      });
+    });
+
+    it('aggregates stock restore across multiple expired orders and persists release even if subsequent checkout fails', async () => {
+      // Order 1 holds product 2 only
+      const cart1Id = '33333333-3333-4333-8333-333333333391';
+      mockState.carts.set(cart1Id, {
+        id: cart1Id,
+        userId: validUserId,
+        museumId: validMuseumId,
+        status: 'active',
+      });
+      mockState.cartItems.push({
+        id: '44444444-4444-4444-8444-444444444491',
+        cartId: cart1Id,
+        productId: validProductId2,
+        quantity: 3,
+      });
+      const res1 = await request(app)
+        .post(`/api/v1/carts/${cart1Id}/vnpay-checkout`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ ...validCheckoutBody, expected_total: '180000.00' });
+      expect(res1.status).toBe(201);
+      const order1Id = res1.body.data.order_id;
+
+      // Order 2 holds product 1 and product 2
+      const res2 = await startSandbox();
+      expect(res2.status).toBe(201);
+      const order2Id = res2.body.data.order_id;
+
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(8);
+      expect(mockState.products.get(validProductId2)?.stockQuantity).toBe(16);
+
+      // Expire both orders
+      mockState.shopOrders.get(order1Id)!.vnpayExpiresAt = new Date(Date.now() - 1000);
+      mockState.shopOrders.get(order2Id)!.vnpayExpiresAt = new Date(Date.now() - 1000);
+
+      // Next checkout fails with price_changed in its own transaction
+      const cart3Id = '33333333-3333-4333-8333-333333333392';
+      mockState.carts.set(cart3Id, {
+        id: cart3Id,
+        userId: validUserId,
+        museumId: validMuseumId,
+        status: 'active',
+      });
+      mockState.cartItems.push({
+        id: '44444444-4444-4444-8444-444444444492',
+        cartId: cart3Id,
+        productId: validProductId1,
+        quantity: 1,
+      });
+      const failedCheckout = await request(app)
+        .post(`/api/v1/carts/${cart3Id}/vnpay-checkout`)
+        .set('Authorization', `Bearer ${validToken}`)
+        .send({ ...validCheckoutBody, expected_total: '30000.00' });
+      expect(failedCheckout.status).toBe(400);
+      expect(failedCheckout.body.error?.code).toBe('price_changed');
+
+      // Both expired orders remain released and stock is fully restored across products
+      expect(mockState.shopOrders.get(order1Id)).toMatchObject({
+        status: 'cancelled',
+        paymentStatus: 'failed',
+      });
+      expect(mockState.shopOrders.get(order2Id)).toMatchObject({
+        status: 'cancelled',
+        paymentStatus: 'failed',
+      });
+      expect(mockState.products.get(validProductId1)?.stockQuantity).toBe(10);
+      expect(mockState.products.get(validProductId2)?.stockQuantity).toBe(20);
+    });
   });
 
   describe('GET /api/v1/shop-orders (Phase 4.2 - User Orders)', () => {
