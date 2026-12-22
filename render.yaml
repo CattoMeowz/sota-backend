@@ -32,5 +32,7 @@ services:
         sync: false
       - key: VNPAY_SANDBOX_HASH_SECRET
         sync: false
+      - key: VNPAY_SANDBOX_PAYMENT_URL
+        sync: false
       - key: VNPAY_SANDBOX_RETURN_URL
         sync: false

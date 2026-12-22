@@ -2,19 +2,55 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { parseMoneyToMinorUnits } from './money';
 
 export const VNPAY_SANDBOX = 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html';
+export const VNPAY_SANDBOX_ORIGINS = new Set([
+  'https://sandbox.vnpayment.vn',
+  'https://sandbox.vnpaytest.vn',
+]);
 export const VNPAY_WINDOW_MS = 15 * 60 * 1000;
 
-export type VnpayConfig = { merchant: string; secret: string; returnUrl: string };
+export type VnpayConfig = {
+  merchant: string;
+  secret: string;
+  returnUrl: string;
+  paymentUrl?: string;
+};
+
+function resolvePaymentUrl(raw?: string): string | null {
+  if (!raw || !raw.trim()) return VNPAY_SANDBOX;
+  try {
+    const url = new URL(raw.trim());
+    if (
+      !VNPAY_SANDBOX_ORIGINS.has(url.origin) ||
+      url.pathname !== '/paymentv2/vpcpay.html' ||
+      url.search ||
+      url.hash ||
+      url.username ||
+      url.password
+    ) {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
 
 export function vnpayConfig(): VnpayConfig | null {
-  const { VNPAY_SANDBOX_TMN_CODE: merchant, VNPAY_SANDBOX_HASH_SECRET: secret, VNPAY_SANDBOX_RETURN_URL: returnUrl } = process.env;
+  const {
+    VNPAY_SANDBOX_TMN_CODE: merchant,
+    VNPAY_SANDBOX_HASH_SECRET: secret,
+    VNPAY_SANDBOX_RETURN_URL: returnUrl,
+    VNPAY_SANDBOX_PAYMENT_URL: rawPaymentUrl,
+  } = process.env;
   if (!merchant || !secret || !returnUrl || !/^[A-Za-z0-9]{8}$/.test(merchant)) return null;
+  const paymentUrl = resolvePaymentUrl(rawPaymentUrl);
+  if (!paymentUrl) return null;
   try {
     const url = new URL(returnUrl);
     const local = ['localhost', '127.0.0.1'].includes(url.hostname);
     if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
       url.pathname !== '/gio-hang/ket-qua-vnpay' || url.search || url.hash || url.username || url.password) return null;
-    return { merchant, secret, returnUrl };
+    return { merchant, secret, returnUrl, paymentUrl };
   } catch {
     return null;
   }
@@ -61,7 +97,7 @@ export function buildVnpayUrl(config: VnpayConfig, input: {
     vnp_CreateDate: dateInVietnam(input.createdAt),
     vnp_ExpireDate: dateInVietnam(input.expiresAt),
   });
-  return `${VNPAY_SANDBOX}?${parameters}&vnp_SecureHash=${checksum(config.secret, parameters)}`;
+  return `${config.paymentUrl ?? VNPAY_SANDBOX}?${parameters}&vnp_SecureHash=${checksum(config.secret, parameters)}`;
 }
 
 export function verifyVnpayIpn(query: Record<string, unknown>, config: VnpayConfig) {

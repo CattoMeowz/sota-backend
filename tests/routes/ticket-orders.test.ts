@@ -1272,6 +1272,7 @@ describe('Ticket Orders API', () => {
     beforeEach(() => {
       vi.stubEnv('VNPAY_SANDBOX_TMN_CODE', merchant);
       vi.stubEnv('VNPAY_SANDBOX_HASH_SECRET', secret);
+      vi.stubEnv('VNPAY_SANDBOX_PAYMENT_URL', '');
       vi.stubEnv('VNPAY_SANDBOX_RETURN_URL', 'https://frontend.example/gio-hang/ket-qua-vnpay');
     });
 
